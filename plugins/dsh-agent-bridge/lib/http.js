@@ -417,7 +417,7 @@ export function createHttpHandler(core, options = {}) {
 			return;
 		}
 		if (url.pathname === `${PREFIX}/capabilities`) {
-			const catalog = readCapabilityCatalog();
+			const catalog = await readCapabilityCatalog(core.ctx.sessionController);
 			ok(res, {
 				ok: true,
 				plugin: 'dsh-agent-bridge',

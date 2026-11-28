@@ -12,6 +12,7 @@
 import Schema from '@deepseek-ai/schemastery';
 import { OrchestratorCore } from './core.js';
 import { startHttpServer } from './http.js';
+import { startScopedServer } from './scoped-socket.js';
 import { mountTools } from './tools.js';
 
 export const name = 'dsh-agent-bridge';
@@ -33,6 +34,10 @@ export const Config = Schema.object({
 	maxSummaryChars: Schema.number().default(4000).description('Maximum characters of the result summary sent in notifications'),
 	webhookTimeoutMs: Schema.number().default(8000).description('Webhook POST timeout in milliseconds'),
 	heartbeatMs: Schema.number().default(25000).description('SSE heartbeat interval in milliseconds'),
+	scopedSocketPath: Schema.string().default('').description('Optional Unix socket for scoped read-only sessions'),
+	scopedWorkspaceRoot: Schema.string().default('').description('Private parent directory for scoped workspaces'),
+	scopedAgentPreset: Schema.string().default('bridge-read-only').description('Agent preset ID for scoped sessions'),
+	scopedSessionPrefix: Schema.string().default('session-bridge-').description('Session ID prefix reserved for the scoped socket'),
 }).description('Workspace & session orchestration for agents and external tools');
 
 /** 解包 cordis volatile 配置盒（设置面板热更新写入的是盒装值）。 */
@@ -91,6 +96,20 @@ export function apply(ctx, config = {}) {
 					`[orchestrator] http listen failed: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			});
+	}
+
+	if (resolved.scopedSocketPath) {
+		ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController'], (scope) => {
+			const server = startScopedServer(scope, {
+				socketPath: resolved.scopedSocketPath,
+				workspaceRoot: resolved.scopedWorkspaceRoot,
+				preset: resolved.scopedAgentPreset ?? 'bridge-read-only',
+				sessionPrefix: resolved.scopedSessionPrefix ?? 'session-bridge-',
+			}).catch((error) => {
+				scope.logger?.error?.(`[orchestrator] scoped socket failed: ${error.message}`);
+			});
+			scope.effect(() => async () => (await server)?.close(), 'orchestrator: scoped socket');
+		});
 	}
 
 	ctx.logger?.info?.('[orchestrator] plugin active: tools='

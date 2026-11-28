@@ -17,7 +17,8 @@
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js"
+    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js",
+    "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -37,7 +38,11 @@
     "webhook",
     "api"
   ],
-  "exports": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./restrict-tools": "./lib/restrict-tools.js",
+    "./package.json": "./package.json"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zehon001/dsh-plugins.git",

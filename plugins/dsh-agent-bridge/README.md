@@ -313,7 +313,7 @@ curl -s -H "x-api-token: $TOKEN" $BASE/sessions/<id>/result
 |---|---|---|
 | `GET` | `/livez` | 最小存活检查（无需 token） |
 | `GET` | `/health` | 健康检查 + 监听信息 + 工具名 |
-| `GET` | `/capabilities` | 能力目录（模型 / 思考强度 / 权限预设 / 默认值，由宿主配置解析） |
+| `GET` | `/capabilities` | 能力目录（模型和默认值来自 DSH 实时目录，旧版宿主回退到本地配置） |
 | `GET` | `/events` | SSE 实时事件流 |
 
 会话补充端点：`POST /sessions/archive-all`（批量归档，可带 `workspaceName`）、
@@ -463,6 +463,21 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     webhookTimeoutMs: 8000      # Webhook POST 超时
     heartbeatMs: 25000          # SSE 心跳间隔
 ```
+
+### 只读会话 Unix socket
+
+同一个 `dsh-agent-bridge` 可以为本机工作台启用 Unix socket。在现有 `dsh-agent-bridge` 配置中增加以下字段，并重启 DSH。
+
+```yaml
+    scopedSocketPath: '/absolute/private/runtime/dsh.sock'
+    scopedWorkspaceRoot: '/absolute/private/runtime/workspaces'
+    scopedAgentPreset: 'bridge-read-only'
+    scopedSessionPrefix: 'session-bridge-'
+```
+
+Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。桥接创建专用只读 Agent 预设，关闭工具并核对工作区和只读权限。未配置 `scopedSocketPath` 时只启动现有回环接口。
+
+Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结果从 `result.value` 读取。`session/modelCatalog` 返回实时目录。`session/selectModel` 和 `session/prompt` 接收 `sessionId`、`workspaceId`、`selection`（`provider`、`model` 和可选 `reasoning`）及 `followDefault`。具体型号必须存在于实时目录。跟随默认时，调用应使用当前默认快照，默认变更后重新读取。所选模型只应用于目标会话。
 
 ---
 
