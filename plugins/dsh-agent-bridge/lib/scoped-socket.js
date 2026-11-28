@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { chmod, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
-import { dirname, isAbsolute } from 'node:path';
+import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 
-const permission = 'read-only';
+const defaultPermission = 'read-only';
+const standardPresets = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const sessionSuffix = /^(?:preview-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const requestLimit = 1024 * 1024;
 
@@ -21,17 +23,42 @@ async function checkDirectory(directory) {
 
 function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 	async function checkWorkspacePath(path) {
-		if (typeof path !== 'string' || dirname(path) !== workspaceRoot) {
-			deny('bridge/workspace-scope', 'Workspace is outside the configured root');
+		if (typeof path !== 'string' || !isAbsolute(path)) {
+			deny('bridge/workspace-scope', 'Workspace must be an absolute path');
 		}
 		await checkDirectory(workspaceRoot);
+		if (path === join(workspaceRoot, '.targets')) {
+			deny('bridge/workspace-scope', 'Workspace is reserved for the scoped bridge');
+		}
+		if (dirname(path) !== workspaceRoot) {
+			const grants = join(workspaceRoot, '.targets');
+			const link = join(grants, createHash('sha256').update(path).digest('hex'));
+			try {
+				await checkDirectory(grants);
+				const info = await lstat(link);
+				if (!info.isSymbolicLink() || info.uid !== process.getuid() || await readlink(link) !== path) {
+					deny('bridge/workspace-scope', 'Workspace is not registered');
+				}
+			} catch {
+				deny('bridge/workspace-scope', 'Workspace is not registered');
+			}
+		}
 		await checkDirectory(path);
 	}
 
-	function checkReadOnly() {
+	function permissionCatalog() {
+		const { defaultOptions, defaultPreset } = ctx.permissionPresets.catalog();
+		return { options: defaultOptions, defaultPreset };
+	}
+
+	function checkPermission(permission) {
+		if (!permissionCatalog().options.some(({ value }) => value === permission)) {
+			deny('bridge/permission-unavailable', 'Unknown DSH permission preset');
+		}
 		const spec = ctx.permissionPresets.resolve(permission);
-		if (spec?.sandbox !== permission || spec.approval !== 'ask') {
-			deny('bridge/permission-unavailable', 'The read-only preset must use read-only sandboxing and ask approval');
+		if ((standardPresets.has(permission) && spec.sandbox !== permission)
+			|| (permission === 'read-only' && spec.approval !== 'ask')) {
+			deny('bridge/permission-unavailable', 'The DSH permission preset no longer matches its sandbox');
 		}
 	}
 
@@ -42,33 +69,45 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		}
 	}
 
-	async function checkSession(sessionId, signal, workspaceId) {
+	async function checkSession(sessionId, signal, workspaceId, permission) {
 		checkSessionId(sessionId);
 		const workspace = ctx.workspaceRegistry.list().find((entry) =>
-			dirname(entry.path) === workspaceRoot && entry.sessionIds.includes(sessionId));
+			entry.sessionIds.includes(sessionId));
 		if (!workspace || (workspaceId !== undefined && workspace.id !== workspaceId)) {
 			deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
 		}
 		await checkWorkspacePath(workspace.path);
-		checkReadOnly();
 		const projection = await ctx.sessionController.projections({ sessionId }, signal);
 		if (projection?.kind !== 'sequenced'
 			|| projection.values.workingDirectory !== workspace.path
 			|| projection.values.agentPreset !== preset
-			|| projection.values.permissions?.currentValue !== permission) {
+			|| (permission !== undefined && projection.values.permissions?.currentValue !== permission)) {
 			deny('bridge/session-scope', 'Session permission, preset or workspace does not match its scope');
 		}
+		if (permission !== undefined) checkPermission(permission);
 		return projection;
 	}
 
-	async function createSession({ sessionId, workspaceId }, signal) {
+	async function applyPermission({ sessionId, workspaceId, permission = defaultPermission }, signal) {
+		if (typeof workspaceId !== 'string') deny('bridge/session-scope', 'Workspace ID is required');
+		checkPermission(permission);
+		const projection = await checkSession(sessionId, signal, workspaceId);
+		if (projection.values.permissions?.currentValue !== permission) {
+			const result = await ctx.sessionController.resolveAgent(sessionId);
+			if (result.error) throw result.error;
+			ctx.permissionPresets.set(result.agent.session, permission);
+		}
+		return checkSession(sessionId, signal, workspaceId, permission);
+	}
+
+	async function createSession({ sessionId, workspaceId, permission = defaultPermission }, signal) {
 		checkSessionId(sessionId);
 		const workspace = ctx.workspaceRegistry.get(workspaceId);
 		if (!workspace) deny('bridge/workspace-scope', 'Workspace is missing');
 		await checkWorkspacePath(workspace.path);
-		checkReadOnly();
+		checkPermission(permission);
 		if (workspace.sessionIds.includes(sessionId)) {
-			await checkSession(sessionId, signal, workspaceId);
+			await applyPermission({ sessionId, workspaceId, permission }, signal);
 			return { sessionId, agentPreset: preset };
 		}
 		const created = await ctx.sessionController.create({ sessionId, workspaceId, agentPreset: preset });
@@ -78,15 +117,17 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		const agent = ctx.agents.get(sessionId);
 		if (!agent) deny('bridge/session-scope', 'DSH did not activate the scoped session');
 		ctx.permissionPresets.set(agent.session, permission);
-		await checkSession(sessionId, signal, workspaceId);
+		await checkSession(sessionId, signal, workspaceId, permission);
 		return created;
 	}
 
-	async function selectModel({ sessionId, workspaceId, selection, followDefault = true }, signal) {
-		if (typeof workspaceId !== 'string' || typeof followDefault !== 'boolean') {
+	async function selectModel({ sessionId, workspaceId, selection, followDefault = true,
+		followDefaultReasoning = true, permission = defaultPermission }, signal) {
+		if (typeof workspaceId !== 'string' || typeof followDefault !== 'boolean'
+			|| typeof followDefaultReasoning !== 'boolean') {
 			deny('bridge/session-scope', 'The scoped workspace and model selection mode are required');
 		}
-		await checkSession(sessionId, signal, workspaceId);
+		await checkSession(sessionId, signal, workspaceId, permission);
 		const catalog = await ctx.sessionController.modelCatalog();
 		const group = catalog.groups.find(({ id }) => id === selection?.provider && catalog.routableProviders.includes(id));
 		const model = group?.models.find(({ id }) => id === selection?.model);
@@ -96,12 +137,12 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		}
 		const resolved = await ctx.sessionController.resolveAgent(sessionId);
 		if (resolved.error) throw resolved.error;
-		await checkSession(sessionId, signal, workspaceId);
+		await checkSession(sessionId, signal, workspaceId, permission);
 		const selected = { provider: group.id, model: model.id, ...(reasoningEffort !== undefined && { reasoningEffort }) };
 		if (followDefault) {
 			const current = ctx.agentDefaultModel.currentSelection();
 			if (current?.provider !== selected.provider || current?.model !== selected.model
-				|| current?.reasoningEffort !== selected.reasoningEffort) {
+				|| (followDefaultReasoning && current?.reasoningEffort !== selected.reasoningEffort)) {
 				deny('bridge/default-model-changed', 'The desktop DSH default model has changed');
 			}
 		}
@@ -123,6 +164,8 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		switch (method) {
 			case 'session/modelCatalog':
 				return ctx.sessionController.modelCatalog();
+			case 'permissionPresets/catalog':
+				return permissionCatalog();
 			case 'workspace/create':
 				await checkWorkspacePath(request.path);
 				return ctx.workspaceController.create({ path: request.path });
@@ -133,6 +176,8 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 				return ctx.sessionController.rename({ sessionId: request.sessionId, title: request.title });
 			case 'session/projections':
 				return checkSession(request.sessionId, signal);
+			case 'session/permission':
+				return applyPermission(request, signal);
 			case 'session/selectModel':
 				return selectModel(request, signal);
 			case 'session/prompt':
@@ -145,6 +190,14 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 			case 'session/cancel':
 				await checkSession(request.sessionId, signal);
 				return ctx.sessionController.cancel({ sessionId: request.sessionId });
+			case 'session/archive': {
+				const projection = await checkSession(request.sessionId, signal, request.workspaceId);
+				if (request.workspacePath !== undefined && request.workspacePath !== projection.values.workingDirectory) {
+					deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
+				}
+				await ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true });
+				return { archived: true };
+			}
 			case 'pluginManager/listBundles':
 				return ctx.get('pluginManager')?.listBundles() ?? [];
 			default:
@@ -207,7 +260,7 @@ async function clearStaleSocket(socketPath) {
 	if (current?.ino === previous.ino) await unlink(socketPath);
 }
 
-/** Start the optional owner-only gateway for sessions with no tools and read-only permissions. */
+/** Start the optional owner-only gateway for scoped sessions with no tools. */
 export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix }) {
 	if (typeof process.getuid !== 'function' || !isAbsolute(socketPath) || !isAbsolute(workspaceRoot)
 		|| !/^session-[a-z0-9-]+-$/.test(sessionPrefix)) {
@@ -220,7 +273,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 	await clearStaleSocket(socketPath);
 	const unregister = await ctx.agentPresets.register({
 		id: preset,
-		name: '桥接只读会话',
+		name: '桥接工作区会话',
 		plugins: [
 			{ id: 'no-tools', name: 'dsh-agent-bridge/restrict-tools' },
 			{

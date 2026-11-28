@@ -475,9 +475,13 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     scopedSessionPrefix: 'session-bridge-'
 ```
 
-Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。桥接创建专用只读 Agent 预设，关闭工具并核对工作区和只读权限。未配置 `scopedSocketPath` 时只启动现有回环接口。
+Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。专用 Agent 预设关闭工具，桥接核对会话的工作目录和权限预设。会话创建默认使用只读。未配置 `scopedSocketPath` 时只启动现有回环接口。
 
-Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结果从 `result.value` 读取。`session/modelCatalog` 返回实时目录。`session/selectModel` 和 `session/prompt` 接收 `sessionId`、`workspaceId`、`selection`（`provider`、`model` 和可选 `reasoning`）及 `followDefault`。具体型号必须存在于实时目录。跟随默认时，调用应使用当前默认快照，默认变更后重新读取。所选模型只应用于目标会话。
+Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结果从 `result.value` 读取。`session/modelCatalog` 和 `permissionPresets/catalog` 返回 DSH 的实时目录。`session/create` 与 `session/permission` 接收当前目录中的 `permission` 预设。后者使用 `sessionId` 和 `workspaceId` 更新指定会话。
+
+`session/selectModel` 和 `session/prompt` 接收 `sessionId`、`workspaceId`、`permission`、`selection`（`provider`、`model` 和可选 `reasoning`）及 `followDefault`。跟随默认模型时，调用使用当前默认快照。显式选择思考强度时将 `followDefaultReasoning` 设为 `false`。型号和强度都须在 DSH 的实时目录中可用。`session/archive` 归档指定范围内的会话。
+
+工作台可在工作区根目录的 `.targets` 下登记自定义目录。登记使用符号链接，文件名为规范绝对路径的 SHA-256，目标须为当前用户独占的 `0700` 目录。
 
 ---
 

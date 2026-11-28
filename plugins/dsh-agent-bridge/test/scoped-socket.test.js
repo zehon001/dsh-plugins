@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ const catalog = {
 	default: defaultModel,
 	routableProviders: ['desktop'],
 	groups: [{ id: 'desktop', name: 'Desktop', models: [
-		{ id: 'flash', name: 'Flash', reasoning: { efforts: [{ id: 'high' }] } },
+		{ id: 'flash', name: 'Flash', reasoning: { efforts: [{ id: 'high' }, { id: 'low' }] } },
 		{ id: 'pro', name: 'Pro' },
 	] }, { id: 'offline', models: [{ id: 'hidden' }] }],
 };
@@ -20,19 +21,19 @@ const catalog = {
 test('the REST catalog uses native models and the native default', async () => {
 	const result = await readCapabilityCatalog({ modelCatalog: async () => catalog });
 	assert.deepEqual(result.models.map(({ id, name }) => [id, name]), [['flash', 'Flash'], ['pro', 'Pro']]);
-	assert.deepEqual(result.reasoningLevels, ['high']);
+	assert.deepEqual(result.reasoningLevels, ['high', 'low']);
 	assert.equal(result.defaults.model, 'flash');
 	assert.equal(result.defaults.reasoning, 'high');
 });
 
-test('the scoped socket selects native models for only its read-only sessions', {
+test('the scoped socket sets native model, reasoning, and permissions for registered workspaces', {
 	skip: typeof process.getuid !== 'function',
 }, async (t) => {
 	const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-scope-')));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const socketPath = join(root, 'dsh.sock');
 	const workspaceRoot = join(root, 'projects');
-	const path = join(workspaceRoot, 'example');
+	const path = join(root, 'example');
 	await mkdir(workspaceRoot, { mode: 0o700 });
 	await mkdir(path, { mode: 0o700 });
 	const workspace = { id: 'example', path, sessionIds: [] };
@@ -42,12 +43,19 @@ test('the scoped socket selects native models for only its read-only sessions', 
 		agentPresets: { register: async () => async () => {} },
 		agentDefaultModel: { currentSelection: () => defaultModel },
 		permissionPresets: {
-			resolve: () => ({ sandbox: 'read-only', approval: 'ask' }),
+			catalog: () => ({
+				defaultOptions: [{ value: 'read-only' }, { value: 'workspace-write' }],
+				defaultPreset: 'workspace-write',
+			}),
+			resolve: (permission) => ({ sandbox: permission, approval: 'ask' }),
 			set: (session, value) => { session.permission = value; },
 		},
 		workspaceRegistry: {
 			list: () => [workspace],
 			get: (id) => id === workspace.id ? workspace : undefined,
+			archiveSession: async (sessionId) => {
+				workspace.sessionIds = workspace.sessionIds.filter((id) => id !== sessionId);
+			},
 		},
 		workspaceController: { create: async ({ path }) => ({ workspace: { path } }) },
 		agents: { get: (id) => created.get(id) },
@@ -92,6 +100,12 @@ test('the scoped socket selects native models for only its read-only sessions', 
 		const selectPro = { ...session, followDefault: false, selection: { provider: 'desktop', model: 'pro' } };
 		assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
 		assert.equal((await rpc('workspace/create', { path: root })).error.code, 'bridge/workspace-scope');
+		assert.equal((await rpc('workspace/create', { path })).error.code, 'bridge/workspace-scope');
+		const grants = join(workspaceRoot, '.targets');
+		await mkdir(grants, { mode: 0o700 });
+		await symlink(path, join(grants, createHash('sha256').update(path).digest('hex')));
+		assert.equal((await rpc('workspace/create', { path })).value.workspace.path, path);
+		assert.equal((await rpc('permissionPresets/catalog')).value.defaultPreset, 'workspace-write');
 		assert.equal((await rpc('session/create', session)).ok, true);
 		assert.equal(created.get(sessionId).session.permission, 'read-only');
 		assert.equal((await rpc('session/selectModel', { ...selectPro, workspaceId: 'other' })).error.code, 'bridge/session-scope');
@@ -103,7 +117,18 @@ test('the scoped socket selects native models for only its read-only sessions', 
 		assert.equal((await rpc('session/selectModel', selectPro)).value.selected.model, 'pro');
 		assert.equal((await rpc('session/prompt', prompt)).value.accepted, true);
 		assert.equal(prompts, 1);
+		const writable = { ...session, permission: 'workspace-write' };
+		assert.equal((await rpc('session/permission', writable)).value.values.permissions.currentValue, 'workspace-write');
+		const followDefaultModel = {
+			...writable,
+			selection: { provider: 'desktop', model: 'flash', reasoning: 'low' },
+		};
+		assert.equal((await rpc('session/selectModel', followDefaultModel)).error.code, 'bridge/default-model-changed');
+		assert.equal((await rpc('session/selectModel', { ...followDefaultModel, followDefaultReasoning: false })).value.selected.reasoningEffort, 'low');
 		assert.equal(ctx.agentDefaultModel.currentSelection().model, 'flash');
+		assert.equal((await rpc('session/archive', { ...session, workspacePath: root })).error.code, 'bridge/session-scope');
+		assert.equal((await rpc('session/archive', { ...session, workspacePath: path })).value.archived, true);
+		assert.equal((await rpc('session/projections', session)).error.code, 'bridge/session-scope');
 	} finally {
 		await handler.close();
 	}
