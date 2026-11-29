@@ -8,7 +8,7 @@ import { admitAttachments, prepareAttachments, readAttachment, releaseAttachment
 
 async function fixture(t, content = '第一行\n附件校验：纸鸢七三') {
 	const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-input-')));
-	const agent = { id: 'session-pao-' + randomUUID() };
+	const agent = { id: 'session-pao-' + randomUUID(), ctx: { fs: { processPathFromHostPath: path => path } } };
 	const signal = new AbortController().signal;
 	t.after(async () => { releaseAttachments(agent.id); await rm(cwd, { recursive: true, force: true }); });
 	const messageId = randomUUID(), attachmentId = randomUUID();
@@ -20,7 +20,8 @@ async function fixture(t, content = '第一行\n附件校验：纸鸢七三') {
 		bytes: Buffer.byteLength(content), sha256: createHash('sha256').update(content).digest('hex') }];
 	const request = { requestId: randomUUID() + ':1', messageId, files };
 	let uploads = 0;
-	const ctx = { fileUploads: { upload: async (_agent, { data, name }) => {
+	const ctx = { attachments: { fileHostPath: ref => '/native/attachments/' + ref.attachmentId + '/' + ref.name },
+		fileUploads: { upload: async (_agent, { data, name }) => {
 		uploads++;
 		const bytes = Buffer.from(data, 'base64');
 		return { receiptId: randomUUID(), file: { attachmentId: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
@@ -48,6 +49,10 @@ test('native uploads are idempotent; only matching admitted receipts can be read
 	const result = await f.execute({ offset: 2, limit: 1 });
 	assert.equal(result.lines[0].text, '附件校验：纸鸢七三');
 	assert.equal(result.truncated, false);
+	const native = await f.execute({ attachment_id: undefined, path: one.files[0].nativePath, offset: 2 });
+	assert.equal(native.lines[0].text, result.lines[0].text);
+	await assert.rejects(f.execute({ attachment_id: undefined, path: '/etc/passwd' }), { code: 'bridge/attachment-scope' });
+	await assert.rejects(f.execute({ path: '/another-bot/input.txt' }), { code: 'bridge/attachment-scope' });
 	await assert.rejects(f.execute({}, { id: 'another-bot-session' }), { code: 'bridge/attachment-scope' });
 	await assert.rejects(f.execute({ attachment_id: randomUUID() }), { code: 'bridge/attachment-scope' });
 	await assert.rejects(f.execute({ limit: 201 }), { code: 'bridge/attachment-scope' });

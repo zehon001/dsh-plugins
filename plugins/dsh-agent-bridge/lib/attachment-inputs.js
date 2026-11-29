@@ -127,8 +127,14 @@ export async function prepareAttachments(ctx, agent, cwd, request, signal) {
 				|| receipt.file?.bytes !== file.bytes) {
 				deny('bridge/invalid-attachments', 'Native upload receipt did not match the checked file');
 			}
+			const hostPath = ctx.attachments?.fileHostPath(receipt.file);
+			const nativePath = hostPath && agent.ctx?.fs?.processPathFromHostPath(hostPath);
+			if (typeof nativePath !== 'string' || !nativePath) {
+				deny('bridge/attachments-unavailable', 'Native attachment does not have a readable execution-world handle');
+			}
+			file.nativePath = nativePath;
 			grant.receipts.push({ attachmentId: file.attachmentId, receiptId: receipt.receiptId,
-				name: file.name, bytes: file.bytes, sha256: file.sha256 });
+				name: file.name, bytes: file.bytes, sha256: file.sha256, nativePath });
 		}
 		if (grant.released) deny('bridge/attachment-scope', 'Attachment grant was revoked');
 	})();
@@ -163,7 +169,10 @@ export function admitAttachments(sessionId, requestId) {
 export async function readAttachment(args, exec) {
 	const sessionId = exec?.agent?.id;
 	const grant = sessionId && current(sessionId);
-	const file = grant?.admitted && grant.files.find(item => item.attachmentId === args.attachment_id);
+	const file = grant?.admitted && grant.files.find(item =>
+		(args.attachment_id !== undefined || args.path !== undefined)
+		&& (args.attachment_id === undefined || item.attachmentId === args.attachment_id)
+		&& (args.path === undefined || item.nativePath === args.path));
 	const offset = args.offset ?? 1;
 	const limit = args.limit ?? ATTACHMENT_LIMITS.maxReadLines;
 	const column = args.column ?? 0;

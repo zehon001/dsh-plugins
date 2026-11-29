@@ -178,7 +178,9 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 
 	function fileCapabilities(agent) {
 		return { version: ATTACHMENT_VERSION,
-			native_files: typeof ctx.fileUploads?.upload === 'function',
+			native_files: typeof ctx.fileUploads?.upload === 'function'
+				&& typeof ctx.attachments?.fileHostPath === 'function'
+				&& typeof agent.ctx?.fs?.processPathFromHostPath === 'function',
 			scoped_attachment_read: agent.ctx?.tools?.get('read_message_attachment', agent) !== undefined,
 			limits: ATTACHMENT_LIMITS };
 	}

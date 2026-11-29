@@ -100,7 +100,7 @@ export function apply(ctx, config = {}) {
 	}
 
 	if (resolved.scopedSocketPath) {
-		ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController', 'fileUploads'], (scope) => {
+		ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController', 'fileUploads', 'attachments', 'fs'], (scope) => {
 			scope.on('session/disposed', (session) => releaseAttachments(session.id));
 			const server = startScopedServer(scope, {
 				socketPath: resolved.scopedSocketPath,

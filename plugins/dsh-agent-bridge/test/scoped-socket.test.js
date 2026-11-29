@@ -65,7 +65,8 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 				let selection = defaultModel;
 				created.set(sessionId, {
 					id: sessionId,
-					ctx: { tools: { get: name => name === 'read_message_attachment' ? {} : undefined } },
+					ctx: { tools: { get: name => name === 'read_message_attachment' ? {} : undefined },
+						fs: { processPathFromHostPath: path => path } },
 					session: { agentPreset },
 					model: {
 						select: (value) => { selection = value; },
@@ -125,6 +126,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal(unsupported.native_files, false);
 		assert.equal(unsupported.scoped_attachment_read, true);
 		let uploads = 0;
+		ctx.attachments = { fileHostPath: ref => '/native/attachments/' + ref.attachmentId + '/' + ref.name };
 		ctx.fileUploads = { upload: async (agent, { data, name }) => {
 			assert.equal(agent, created.get(sessionId));
 			uploads++;
@@ -155,6 +157,9 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 			agent: created.get(sessionId), signal: new AbortController().signal,
 		});
 		assert.equal((await read()).lines[0].text, 'native hidden nonce');
+		assert.equal((await readAttachment({ path: result.value.files[0].nativePath }, {
+			agent: created.get(sessionId), signal: new AbortController().signal,
+		})).lines[0].text, 'native hidden nonce');
 		assert.equal((await rpc('session/releaseAttachments', { ...session, requestId: prepare.requestId })).value.released, true);
 		await assert.rejects(read(), { code: 'bridge/attachment-scope' });
 		const writable = { ...session, permission: 'workspace-write' };
