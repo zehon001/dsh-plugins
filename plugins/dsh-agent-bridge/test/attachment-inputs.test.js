@@ -124,3 +124,13 @@ test('single long UTF-8 lines can be continued through bounded windows without d
 	}
 	assert.equal(restored, text);
 });
+
+test('native provider lookup uses Cordis get instead of undeclared service property getters', async (t) => {
+	const f = await fixture(t);
+	const fs = f.agent.ctx.fs;
+	f.agent.ctx.get = name => name === 'fs' ? fs : undefined;
+	Object.defineProperty(f.agent.ctx, 'fs', { get() { throw new Error('undeclared provider getter'); } });
+	// The normal prepare closure retains its host Context; the receiver must resolve the Agent provider safely.
+	const result = await f.prepare();
+	assert.ok(result.files[0].nativePath.startsWith('/native/attachments/'));
+});

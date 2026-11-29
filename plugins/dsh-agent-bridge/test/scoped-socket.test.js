@@ -137,6 +137,13 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		} };
 		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_files, true);
 		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
+		const attachments = ctx.attachments;
+		ctx.get = name => name === 'attachments' ? attachments : undefined;
+		Object.defineProperty(ctx, 'attachments', { get() { throw new Error('undeclared attachment provider'); } });
+		const scopedFs = created.get(sessionId).ctx.fs;
+		created.get(sessionId).ctx.get = name => name === 'fs' ? scopedFs : undefined;
+		Object.defineProperty(created.get(sessionId).ctx, 'fs', { get() { throw new Error('undeclared filesystem provider'); } });
+		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
 		assert.equal((await rpc('session/attachmentCapabilities', { ...session, workspaceId: 'foreign' })).error.code, 'bridge/session-scope');
 		const messageId = randomUUID(), attachmentId = randomUUID();
 		const file = `input/${messageId}/${attachmentId}.txt`;

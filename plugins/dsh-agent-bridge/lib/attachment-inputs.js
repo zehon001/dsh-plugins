@@ -10,6 +10,15 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const sessions = new Map();
 const lifetime = 30 * 60 * 1000;
 
+function service(ctx, name) {
+	try { return typeof ctx?.get === 'function' ? ctx.get(name) : ctx?.[name]; }
+	catch { return undefined; }
+}
+
+export function nativeFileServices(ctx, agent) {
+	return { attachments: service(ctx, 'attachments'), fs: service(agent.ctx, 'fs') };
+}
+
 function deny(code, message) {
 	throw Object.assign(new Error(message), { code });
 }
@@ -127,8 +136,9 @@ export async function prepareAttachments(ctx, agent, cwd, request, signal) {
 				|| receipt.file?.bytes !== file.bytes) {
 				deny('bridge/invalid-attachments', 'Native upload receipt did not match the checked file');
 			}
-			const hostPath = ctx.attachments?.fileHostPath(receipt.file);
-			const nativePath = hostPath && agent.ctx?.fs?.processPathFromHostPath(hostPath);
+			const providers = nativeFileServices(ctx, agent);
+			const hostPath = providers.attachments?.fileHostPath(receipt.file);
+			const nativePath = hostPath && providers.fs?.processPathFromHostPath(hostPath);
 			if (typeof nativePath !== 'string' || !nativePath) {
 				deny('bridge/attachments-unavailable', 'Native attachment does not have a readable execution-world handle');
 			}

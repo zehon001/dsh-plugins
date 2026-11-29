@@ -4,7 +4,7 @@ import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
-	releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
+	nativeFileServices, releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
 
 const defaultPermission = 'read-only';
 const standardPresets = new Set(['read-only', 'workspace-write', 'danger-full-access']);
@@ -177,8 +177,9 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 	}
 
 	function fileCapabilities(agent) {
-		const nativePaths = typeof ctx.attachments?.fileHostPath === 'function'
-			&& typeof agent.ctx?.fs?.processPathFromHostPath === 'function';
+		const providers = nativeFileServices(ctx, agent);
+		const nativePaths = typeof providers.attachments?.fileHostPath === 'function'
+			&& typeof providers.fs?.processPathFromHostPath === 'function';
 		return { version: ATTACHMENT_VERSION,
 			native_files: typeof ctx.fileUploads?.upload === 'function' && nativePaths,
 			native_handle_paths: nativePaths,
