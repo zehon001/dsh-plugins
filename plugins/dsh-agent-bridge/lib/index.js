@@ -14,6 +14,7 @@ import { OrchestratorCore } from './core.js';
 import { startHttpServer } from './http.js';
 import { startScopedServer } from './scoped-socket.js';
 import { mountTools } from './tools.js';
+import { releaseAttachments } from './attachment-inputs.js';
 
 export const name = 'dsh-agent-bridge';
 /** cordis.patch.yml 中的 entry id */
@@ -99,7 +100,8 @@ export function apply(ctx, config = {}) {
 	}
 
 	if (resolved.scopedSocketPath) {
-		ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController'], (scope) => {
+		ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController', 'fileUploads'], (scope) => {
+			scope.on('session/disposed', (session) => releaseAttachments(session.id));
 			const server = startScopedServer(scope, {
 				socketPath: resolved.scopedSocketPath,
 				workspaceRoot: resolved.scopedWorkspaceRoot,

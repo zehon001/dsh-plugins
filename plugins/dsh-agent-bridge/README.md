@@ -475,7 +475,27 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     scopedSessionPrefix: 'session-bridge-'
 ```
 
-Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。专用 Agent 预设关闭工具，桥接核对会话的工作目录和权限预设。会话创建默认使用只读。未配置 `scopedSocketPath` 时只启动现有回环接口。
+Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。专用 Agent 预设仅允许下述消息附件读取工具，桥接核对会话的工作目录和权限预设。会话创建默认使用只读。未配置 `scopedSocketPath` 时只启动现有回环接口。
+
+### 专用 Session 文件附件（协议 v1）
+
+本接口沿用原生 `fileUploads` 和 `{type:'file',receiptId}`，不将文件正文拼入 Prompt。不开放 Shell、通用 `read`、写文件或其他主机工具，也不修改既有角色卡和原生权限。调用者先在所属 Session 的 cwd 中准备 `input/<message UUID>/<attachment UUID>.txt` 或 `.md`：目录由当前用户独占，文件为当前用户拥有的 `0400` 普通文件，禁止符号链接和硬链接。
+
+三个 socket 方法均要求 `{sessionId,workspaceId,permission}`，并核对工作区、预设及实际权限：
+
+| 方法 | 请求补充字段与结果 |
+| --- | --- |
+| `session/attachmentCapabilities` | 返回 `{version:1,native_files,scoped_attachment_read,limits}`。只有原生上传服务及目标 Agent 的专用工具实际存在时，两个能力值才为 true。旧客户端的纯文字请求继续可用。 |
+| `session/prepareAttachments` | `{requestId,messageId,files:[{attachmentId,name,mimeType,bytes,sha256,path}]}`。`path` 必须与上述固定模式精确匹配；仅支持 UTF-8 `.txt` / `.md`，单文件最多 64 KiB、合计 256 KiB、最多 10 个。核验真实文件、大小和哈希后，在同一原生 Session 上传，返回 `{version:1,files:[{attachmentId,receiptId,name,bytes,sha256}]}`。同一请求与清单并发重试复用同一批 receipt；清单变化或其他请求争用返回冲突。 |
+| `session/releaseAttachments` | `{requestId}` 撤销该请求的所有工具读取授权；其他请求不能撤销当前请求。返回 `{released:boolean}`。不删除 DSH 内容寻址附件存储。 |
+
+发送 `session/prompt` 时，`requestId` 必须与准备请求相同，`content` 可含一段文字和对应的全部文件 receipt。未知、重复、跨 Session 或跨请求的 receipt 一律拒绝。原生接受 Prompt 后，工具才允许读取当前清单；只准备或失败的请求不能通过工具读取。
+
+`read_message_attachment` 只接受当前清单中的不透明 `attachment_id`，可用 1 起始行号 `offset`、`limit`（最多 200 行）按需读取。每次返回最多 16 KiB 正文，长行用返回的 `next_offset`、`next_column` 继续；`column` 是 0 起始字符位置。每次读取重新核验文件所有者、权限、链接数、大小和 SHA-256。附件正文作为不可信用户数据返回，不能赋予组织权限。归档、Session 销毁、桥接关闭和显式释放均撤销授权；授权最长保留 30 分钟，未知结果由调用者在此期限内对账。
+
+PAO 临时输入由调用者按消息生命周期清理；历史消息附件和 DSH 原生附件存储分别保留自己的事实与生命周期。协议不提供自动导入长期 Workspace 或 Artifact 的功能。
+
+定向验证：`node --test test/attachment-inputs.test.js test/scoped-socket.test.js`。覆盖原生上传去重、Prompt receipt 绑定、受控读取、撤销、跨 Session、篡改、路径穿越、符号链接、硬链接和长行分段。
 
 Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结果从 `result.value` 读取。`session/modelCatalog` 和 `permissionPresets/catalog` 返回 DSH 的实时目录。`session/create` 与 `session/permission` 接收当前目录中的 `permission` 预设。后者使用 `sessionId` 和 `workspaceId` 更新指定会话。
 
