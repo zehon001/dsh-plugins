@@ -17,7 +17,7 @@ test('installed DSH tools registry mounts the scoped reader while masking all gl
 		const native = require('node:module').createRequire(${JSON.stringify(sdk)});
 		const { Context, Service } = native('@deepseek-ai/cordis');
 		const { ToolsService, defineTool } = native('@deepseek-ai/dsh-tools');
-		const { createScope } = native('@deepseek-ai/dsh-scope');
+		const { createScope, scopeTarget } = native('@deepseek-ai/dsh-scope');
 		const root = new Context();
 		class Prompt extends Service { constructor(ctx) { super(ctx, 'systemPrompt'); } tools() {} }
 		new Prompt(root);
@@ -31,11 +31,24 @@ test('installed DSH tools registry mounts the scoped reader while masking all gl
 			.replace(/^import .*;\\n/gm, '').replace(/export /g, '');
 		const apply = new Function('defineTool', 'readAttachment', source + ';return apply;')(defineTool, async () => ({}));
 		apply(scope.ctx);
-		assert.ok(root.tools.get('read_message_attachment', key));
-		assert.equal(root.tools.get('global_secret', key), undefined);
-		assert.equal(root.tools.get('read_message_attachment'), undefined);
-		assert.ok(root.tools.get('global_secret'));
-		scope.dispose();
+		(async () => {
+			const agent = { id: 'fixture-agent' };
+			const child = createScope(root, agent, { parent: key });
+			agent.ctx = child.ctx;
+			await root.serial(scopeTarget(agent, agent), 'agent/created', { agent });
+			assert.ok(root.tools.get('read_message_attachment', agent));
+			assert.equal(root.tools.get('global_secret', agent), undefined);
+			assert.equal(root.tools.get('read_message_attachment'), undefined);
+			assert.ok(root.tools.get('global_secret'));
+			const other = { id: 'other-bot-agent' };
+			const unrelated = createScope(root, other);
+			other.ctx = unrelated.ctx;
+			await root.serial(scopeTarget(other, other), 'agent/created', { agent: other });
+			assert.equal(root.tools.get('read_message_attachment', other), undefined);
+			await unrelated.dispose();
+			await child.dispose();
+			await scope.dispose();
+		})().catch(error => { console.error(error); process.exitCode = 1; });
 	`;
 	const result = spawnSync(binary, ['-e', script], {
 		env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 10000,
