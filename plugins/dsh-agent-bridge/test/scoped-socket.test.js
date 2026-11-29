@@ -124,6 +124,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		const unsupported = (await rpc('session/attachmentCapabilities', session)).value;
 		assert.equal(unsupported.version, 1);
 		assert.equal(unsupported.native_files, false);
+		assert.equal(unsupported.native_handle_paths, false);
 		assert.equal(unsupported.scoped_attachment_read, true);
 		let uploads = 0;
 		ctx.attachments = { fileHostPath: ref => '/native/attachments/' + ref.attachmentId + '/' + ref.name };
@@ -135,6 +136,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 				name, bytes: bytes.length } };
 		} };
 		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_files, true);
+		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
 		assert.equal((await rpc('session/attachmentCapabilities', { ...session, workspaceId: 'foreign' })).error.code, 'bridge/session-scope');
 		const messageId = randomUUID(), attachmentId = randomUUID();
 		const file = `input/${messageId}/${attachmentId}.txt`;

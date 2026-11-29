@@ -177,10 +177,11 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 	}
 
 	function fileCapabilities(agent) {
+		const nativePaths = typeof ctx.attachments?.fileHostPath === 'function'
+			&& typeof agent.ctx?.fs?.processPathFromHostPath === 'function';
 		return { version: ATTACHMENT_VERSION,
-			native_files: typeof ctx.fileUploads?.upload === 'function'
-				&& typeof ctx.attachments?.fileHostPath === 'function'
-				&& typeof agent.ctx?.fs?.processPathFromHostPath === 'function',
+			native_files: typeof ctx.fileUploads?.upload === 'function' && nativePaths,
+			native_handle_paths: nativePaths,
 			scoped_attachment_read: agent.ctx?.tools?.get('read_message_attachment', agent) !== undefined,
 			limits: ATTACHMENT_LIMITS };
 	}

@@ -485,7 +485,7 @@ Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，soc
 
 | 方法 | 请求补充字段与结果 |
 | --- | --- |
-| `session/attachmentCapabilities` | 返回 `{version:1,native_files,scoped_attachment_read,limits}`。只有原生上传服务及目标 Agent 的专用工具实际存在时，两个能力值才为 true。旧客户端的纯文字请求继续可用。 |
+| `session/attachmentCapabilities` | 返回 `{version:1,native_files,native_handle_paths,scoped_attachment_read,limits}`。上传服务、受信原生路径解析及目标 Agent 的专用工具分别检查；省略用户技术清单的客户端须要求三个能力均为 true，旧桥接不能降级为不可读取的文件引用。旧客户端的纯文字请求继续可用。 |
 | `session/prepareAttachments` | `{requestId,messageId,files:[{attachmentId,name,mimeType,bytes,sha256,path}]}`。`path` 必须与上述固定模式精确匹配；仅支持 UTF-8 `.txt` / `.md`，单文件最多 64 KiB、合计 256 KiB、最多 10 个。核验真实文件、大小和哈希后，在同一原生 Session 上传，返回 `{version:1,files:[{attachmentId,receiptId,name,bytes,sha256,nativePath}]}`。`nativePath` 由 DSH 的附件及文件系统服务解析，是模型原生文件引用中的受控地址。同一请求与清单并发重试复用同一批 receipt；清单变化或其他请求争用返回冲突。 |
 | `session/releaseAttachments` | `{requestId}` 撤销该请求的所有工具读取授权；其他请求不能撤销当前请求。返回 `{released:boolean}`。不删除 DSH 内容寻址附件存储。 |
 
