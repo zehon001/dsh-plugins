@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
+	nativeFileServices, releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
 
 const defaultPermission = 'read-only';
 const standardPresets = new Set(['read-only', 'workspace-write', 'danger-full-access']);
@@ -152,12 +154,37 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 
 	async function prompt(request, signal) {
 		const { sessionId, requestId, content } = request;
-		if (typeof requestId !== 'string' || !Array.isArray(content) || content.length !== 1
-			|| content[0]?.type !== 'text' || typeof content[0].text !== 'string' || !content[0].text.trim()) {
-			deny('bridge/invalid-prompt', 'A request ID and a non-empty text message are required');
+		if (typeof requestId !== 'string' || !Array.isArray(content) || !content.length || content.length > 11
+			|| content.some(part => !part || (part.type === 'text'
+				? typeof part.text !== 'string' || !part.text.trim()
+				: part.type !== 'file' || typeof part.receiptId !== 'string'))
+			|| content.filter(part => part.type === 'text').length > 1) {
+			deny('bridge/invalid-prompt', 'A request ID and bounded text or scoped file receipts are required');
 		}
 		await selectModel(request, signal);
-		return ctx.sessionController.prompt({ sessionId, requestId, content, mode: 'queue' }, signal);
+		await validateAttachmentPrompt(sessionId, requestId, content, signal);
+		const result = await ctx.sessionController.prompt({ sessionId, requestId, content, mode: 'queue' }, signal);
+		if (result?.accepted === true) admitAttachments(sessionId, requestId);
+		return result;
+	}
+
+	async function attachmentReceiver(request, signal) {
+		if (typeof request.workspaceId !== 'string') deny('bridge/session-scope', 'Workspace ID is required');
+		const projection = await checkSession(request.sessionId, signal, request.workspaceId, request.permission ?? defaultPermission);
+		const resolved = await ctx.sessionController.resolveAgent(request.sessionId);
+		if (resolved.error) throw resolved.error;
+		return { agent: resolved.agent, cwd: projection.values.workingDirectory };
+	}
+
+	function fileCapabilities(agent) {
+		const providers = nativeFileServices(ctx, agent);
+		const nativePaths = typeof providers.attachments?.fileHostPath === 'function'
+			&& typeof providers.fs?.processPathFromHostPath === 'function';
+		return { version: ATTACHMENT_VERSION,
+			native_files: typeof ctx.fileUploads?.upload === 'function' && nativePaths,
+			native_handle_paths: nativePaths,
+			scoped_attachment_read: agent.ctx?.tools?.get('read_message_attachment', agent) !== undefined,
+			limits: ATTACHMENT_LIMITS };
 	}
 
 	return async (method, request, signal) => {
@@ -182,6 +209,23 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 				return selectModel(request, signal);
 			case 'session/prompt':
 				return prompt(request, signal);
+			case 'session/attachmentCapabilities': {
+				const { agent } = await attachmentReceiver(request, signal);
+				return fileCapabilities(agent);
+			}
+			case 'session/prepareAttachments': {
+				const { agent, cwd } = await attachmentReceiver(request, signal);
+				const capabilities = fileCapabilities(agent);
+				if (!capabilities.native_files || !capabilities.scoped_attachment_read) {
+					deny('bridge/attachments-unavailable', 'Native file uploads and the confined reader are required');
+				}
+				return prepareAttachments(ctx, agent, cwd, request, signal);
+			}
+			case 'session/releaseAttachments': {
+				await attachmentReceiver(request, signal);
+				if (typeof request.requestId !== 'string') deny('bridge/invalid-attachments', 'Request ID is required');
+				return releaseAttachments(request.sessionId, request.requestId);
+			}
 			case 'session/events':
 				await checkSession(request.address?.sessionId, signal);
 				return ctx.sessionController.events({
@@ -196,6 +240,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 					deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
 				}
 				await ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true });
+				releaseAttachments(request.sessionId);
 				return { archived: true };
 			}
 			case 'pluginManager/listBundles':
@@ -260,7 +305,7 @@ async function clearStaleSocket(socketPath) {
 	if (current?.ino === previous.ino) await unlink(socketPath);
 }
 
-/** Start the optional owner-only gateway for scoped sessions with no tools. */
+/** Start the owner-only scoped gateway with only a confined message attachment reader. */
 export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix }) {
 	if (typeof process.getuid !== 'function' || !isAbsolute(socketPath) || !isAbsolute(workspaceRoot)
 		|| !/^session-[a-z0-9-]+-$/.test(sessionPrefix)) {
@@ -300,6 +345,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 			server.closeAllConnections();
 		});
 		await unregister();
+		clearAttachmentSessions(sessionPrefix);
 	};
 	try {
 		await new Promise((resolve, reject) => {

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, stat, symlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readCapabilityCatalog } from '../lib/catalog.js';
 import { startScopedServer } from '../lib/scoped-socket.js';
+import { readAttachment } from '../lib/attachment-inputs.js';
 
 const defaultModel = { provider: 'desktop', model: 'flash', reasoningEffort: 'high' };
 const catalog = {
@@ -63,6 +64,9 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 			create: async ({ sessionId, agentPreset }) => {
 				let selection = defaultModel;
 				created.set(sessionId, {
+					id: sessionId,
+					ctx: { tools: { get: name => name === 'read_message_attachment' ? {} : undefined },
+						fs: { processPathFromHostPath: path => path } },
 					session: { agentPreset },
 					model: {
 						select: (value) => { selection = value; },
@@ -117,6 +121,56 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await rpc('session/selectModel', selectPro)).value.selected.model, 'pro');
 		assert.equal((await rpc('session/prompt', prompt)).value.accepted, true);
 		assert.equal(prompts, 1);
+		const unsupported = (await rpc('session/attachmentCapabilities', session)).value;
+		assert.equal(unsupported.version, 1);
+		assert.equal(unsupported.native_files, false);
+		assert.equal(unsupported.native_handle_paths, false);
+		assert.equal(unsupported.scoped_attachment_read, true);
+		let uploads = 0;
+		ctx.attachments = { fileHostPath: ref => '/native/attachments/' + ref.attachmentId + '/' + ref.name };
+		ctx.fileUploads = { upload: async (agent, { data, name }) => {
+			assert.equal(agent, created.get(sessionId));
+			uploads++;
+			const bytes = Buffer.from(data, 'base64');
+			return { receiptId: randomUUID(), file: { attachmentId: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+				name, bytes: bytes.length } };
+		} };
+		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_files, true);
+		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
+		const attachments = ctx.attachments;
+		ctx.get = name => name === 'attachments' ? attachments : undefined;
+		Object.defineProperty(ctx, 'attachments', { get() { throw new Error('undeclared attachment provider'); } });
+		const scopedFs = created.get(sessionId).ctx.fs;
+		created.get(sessionId).ctx.get = name => name === 'fs' ? scopedFs : undefined;
+		Object.defineProperty(created.get(sessionId).ctx, 'fs', { get() { throw new Error('undeclared filesystem provider'); } });
+		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
+		assert.equal((await rpc('session/attachmentCapabilities', { ...session, workspaceId: 'foreign' })).error.code, 'bridge/session-scope');
+		const messageId = randomUUID(), attachmentId = randomUUID();
+		const file = `input/${messageId}/${attachmentId}.txt`;
+		await mkdir(join(path, 'input', messageId), { recursive: true, mode: 0o700 });
+		await writeFile(join(path, file), 'native hidden nonce', { mode: 0o400 });
+		const prepare = { ...session, requestId: 'attachment-request', messageId, files: [
+			{ attachmentId, name: 'input.txt', mimeType: 'text/plain', bytes: 19,
+				sha256: createHash('sha256').update('native hidden nonce').digest('hex'), path: file },
+		] };
+		const result = await rpc('session/prepareAttachments', prepare);
+		assert.equal(result.ok, true, JSON.stringify(result));
+		assert.deepEqual(await rpc('session/prepareAttachments', prepare), result);
+		assert.equal(uploads, 1);
+		const withFiles = { ...selectPro, requestId: prepare.requestId, content: [
+			...content, { type: 'file', receiptId: result.value.files[0].receiptId },
+		] };
+		assert.equal((await rpc('session/prompt', { ...withFiles, requestId: 'foreign' })).error.code, 'bridge/attachment-scope');
+		assert.equal((await rpc('session/prompt', withFiles)).value.accepted, true);
+		const read = () => readAttachment({ attachment_id: attachmentId }, {
+			agent: created.get(sessionId), signal: new AbortController().signal,
+		});
+		assert.equal((await read()).lines[0].text, 'native hidden nonce');
+		assert.equal((await readAttachment({ path: result.value.files[0].nativePath }, {
+			agent: created.get(sessionId), signal: new AbortController().signal,
+		})).lines[0].text, 'native hidden nonce');
+		assert.equal((await rpc('session/releaseAttachments', { ...session, requestId: prepare.requestId })).value.released, true);
+		await assert.rejects(read(), { code: 'bridge/attachment-scope' });
 		const writable = { ...session, permission: 'workspace-write' };
 		assert.equal((await rpc('session/permission', writable)).value.values.permissions.currentValue, 'workspace-write');
 		const followDefaultModel = {

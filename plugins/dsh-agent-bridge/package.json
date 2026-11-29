@@ -17,7 +17,7 @@
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js",
+    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js && node --check lib/attachment-inputs.js",
     "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
