@@ -277,6 +277,13 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 		plugins: [
 			{ id: 'no-tools', name: 'dsh-agent-bridge/restrict-tools' },
 			{
+				id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions',
+				config: {
+					maxBytes: 1048576, maxSourceBytes: 1048576, projectRootMarkers: [],
+					instructionFileCandidates: ['AGENTS.md'], localInstructionFileCandidates: [],
+				},
+			},
+			{
 				id: 'persona', name: '@deepseek-ai/dsh-persona',
 				config: {
 					prefix: 'Use the supplied bot instructions and conversation scope to answer the latest user request. Keep filesystem locations and private host details out of replies.',
