@@ -26,8 +26,8 @@
         "zh": "DSH Agent 桥接插件"
       },
       "description": {
-        "en": "Connect local PAO to dedicated DeepSeek Harness sessions. The plugin also supports local orchestration.",
-        "zh": "通过专用通道连接本机 PAO 和 DeepSeek Harness 会话，也支持本机编排。"
+        "en": "Connect local applications to scoped DeepSeek Harness sessions. Loopback REST and SSE support local orchestration.",
+        "zh": "让本机应用连接授权范围内的 DeepSeek Harness 会话，并通过回环 REST 和 SSE 编排工作区与会话。"
       },
       "author": "zehon001",
       "repository": {
@@ -39,10 +39,22 @@
         "keywords": [
           "agents",
           "workspaces",
-          "blueprint-studio"
+          "local-bridge",
+          "unix-socket",
+          "sse"
         ]
       },
       "versions": [
+        {
+          "version": "0.2.2",
+          "publishTimestamp": 1796492072,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zehon001/dsh-plugins",
+            "commit": "27d88a611d8d5bdd4a908a9cd032f025f2702d49",
+            "path": "plugins/dsh-agent-bridge"
+          }
+        },
         {
           "version": "0.2.1",
           "publishTimestamp": 1796489750,
