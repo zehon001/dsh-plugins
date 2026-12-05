@@ -2,24 +2,7 @@
 
 包名 `dsh-agent-bridge`。
 
-在 DSH Desktop 安装插件后，从「插件 → 已安装 → DSH Agent 桥接插件 → 配置」开启「允许本机 PAO 连接」并保存。页面会显示正在运行的桥接版本和监听状态。 [本机发现与握手](#本机发现与握手)
-
-让 **DSH 内部（Agent 工具层）** 与 **外部第三方工具（HTTP API 层）** 都能编排 DSH 的工作区与会话，并在会话完成时获得**实时通知**。
-
-```text
-主会话 ──┬─> 子会话 A（任务1）──完成──> 通知主会话
-         ├─> 子会话 B（任务2）──完成──> 通知主会话
-         └─> 子会话 C（任务3）──完成──> 通知主会话
-第三方工具 ───> 主会话 ── 完成 ──> 通知第三方工具
-```
-
-插件提供三层能力，对应同一套编排语义：
-
-| 层 | 使用方 | 交付方式 |
-|---|---|---|
-| **Agent 工具** | DSH 内部会话（模型自动调用） | `orchestrator_*` 工具自动进入系统提示 |
-| **REST API** | 外部第三方工具 / 脚本 | `http://<host>:<port>/api/orchestrator/*` |
-| **实时事件** | 外部工具 / 页面 | SSE（`GET /events`）+ Webhook（POST 回调） |
+本机应用可通过私有 Unix socket 连接授权范围内的 DeepSeek Harness 会话。独立回环 REST 和 SSE 提供工作区与会话编排，DSH 会话内也可使用 `orchestrator_*` 工具。
 
 完成通知的三种去向可同时生效：
 
@@ -35,8 +18,6 @@
 - [能力清单](#能力清单)
 - [安装](#安装)
 - [本机发现与握手](#本机发现与握手)
-- [快速开始（第三方工具视角）](#快速开始第三方工具视角)
-- [快速开始（主会话视角）](#快速开始主会话视角)
 - [REST API 参考](#rest-api-参考)
 - [SSE 事件参考](#sse-事件参考)
 - [Webhook 回调](#webhook-回调)
@@ -71,144 +52,9 @@
 
 ## 安装
 
-插件是标准 DSH 第三方插件包（`dsh.bundle.patch` + `cordis.patch.yml`）。
-把它安装进任意 **profile** 即可，宿主半侧无需浏览器 UI。
+插件通过标准 DSH bundle 挂载。桌面版使用「插件 → 发现 → 添加索引源」添加仓库索引，并安装 DSH Agent 桥接插件。首次使用时，可在「插件 → 已安装 → 实验性插件」启用「自定义插件索引」以显示「发现」。安装后选择「立即启用」，再从「已安装 → DSH Agent 桥接插件」打开对应组件的「配置」。 [正式索引](https://raw.githubusercontent.com/zehon001/dsh-plugins/main/marketplace.json)
 
-### Windows（DSH CLI）
-
-在 DSH 终端中执行。首次安装时，从内置 Web 模板新建 `blueprint-studio` profile：
-
-```powershell
-dsh --profile blueprint-studio --from-default-profile web --dump-default-config | Out-Null
-$bridgePath = (Resolve-Path -LiteralPath '<dsh-agent-bridge 源码目录>').Path -replace '\\','/'
-dsh plugin --profile blueprint-studio add "file:$bridgePath"
-```
-
-如果这个 profile 的 pnpm 关闭了 peer 自动安装，使用和宿主发行版匹配的包补齐依赖。
-以下命令对应 Windows DSH `0.2.2-rc.1`：
-
-```powershell
-$release = '0.2.2-rc.1'
-$harnessPackages = 'llm', 'session', 'tools', 'scope', 'agent', 'system-prompt', 'user-approval',
-    'session-projection', 'typert-protocol', 'util-values', 'brand' |
-    ForEach-Object { "@deepseek-ai/dsh-$_@$release" }
-dsh plugin --profile blueprint-studio add --save-exact '@deepseek-ai/cordis@4.1.0' '@deepseek-ai/schemastery@3.19.0' @harnessPackages
-dsh plugin --profile blueprint-studio peers check
-```
-
-为 DSH Web 和桥接服务分别分配端口。在该 profile 的 `cordis.patch.yml` 中设置桥接端口，
-并为 `apiToken` 生成独立的随机密钥：
-
-```yaml
-- id: dsh-agent-bridge
-  config:
-    host: 127.0.0.1
-    port: <桥接端口>
-    apiToken: '<随机长字符串>'
-```
-
-用 `dsh --profile blueprint-studio --host 127.0.0.1 --port <DSH Web 端口> --no-open`
-启动该 profile。Studio 使用 `BP_DSH_PROFILE=blueprint-studio` 和
-`BP_DSH_URL=http://127.0.0.1:<桥接端口>` 连接。
-
-### macOS 桌面端开发安装
-
-普通安装与更新使用 DSH 插件页的索引源。下面的脚本供本地插件开发使用。
-
-```bash
-bash scripts/install-desktop.sh
-```
-
-安装脚本将本地包加入桌面 profile 的依赖和 `dsh.profile.bundles`，并重新安装依赖。
-修改后重启桌面 DSH 以加载更新。
-
-### 验证独立 HTTP 服务
-
-```bash
-TOKEN=$(python3 - <<'PY'
-import re, os
-text = open(os.path.expanduser('~/.dsh/profiles/desktop/cordis.patch.yml')).read()
-m = re.search(r"- id: dsh-agent-bridge\n  config:\n(?:    .*\n)*?    apiToken: '([^']+)'", text)
-print(m.group(1) if m else '')
-PY
-)
-curl -H "x-api-token: $TOKEN" http://127.0.0.1:49301/api/orchestrator/health
-# {"ok":true,"plugin":"dsh-agent-bridge","version":"0.2.1","port":49301,"toolsMounted":true,...}
-```
-
-### 独立 HTTP 服务
-
-设置 `apiToken` 会启用独立回环 HTTP 服务（默认 `127.0.0.1:49301`）。`enableHttp` 可显式覆盖启用状态，`host` 和 `port` 可在配置中覆盖。
-
----
-
-## 快速开始（第三方工具视角）
-
-第三方工具通过独立 HTTP 服务访问：`http://127.0.0.1:49301`，认证使用插件配置的
-`apiToken`（`x-api-token` 头或 `Authorization: Bearer <token>`）。
-
-### 1. 创建工作区并投放任务
-
-```bash
-BASE=http://127.0.0.1:49301/api/orchestrator
-TOKEN=<插件配置的 apiToken>
-
-# 创建工作区（目录不存在时自动创建）
-curl -s -H "x-api-token: $TOKEN" -X POST $BASE/workspaces \
-  -H 'content-type: application/json' \
-  -d '{"path":"/Users/me/work/demo","title":"演示工作区"}'
-
-# 在工作区中创建对话并立即下发任务
-curl -s -H "x-api-token: $TOKEN" -X POST $BASE/sessions \
-  -H 'content-type: application/json' \
-  -d '{
-        "workspaceId":"<workspaceId>",
-        "prompt":"统计 src 目录下文件数量并给出结论",
-        "title":"文件统计"
-      }'
-# → {"ok":true,"sessionId":"session-...","promptAccepted":true}
-```
-
-### 2. 实时监听完成（SSE）
-
-```bash
-curl -N -H "x-api-token: $TOKEN" $BASE/events
-# event: session.completed
-# data: {"type":"session.completed","sessionId":"session-...","title":"文件统计",
-#        "outcome":"completed","reason":"completed","durationMs":18234,
-#        "summary":"共 128 个文件…","toolCalls":3}
-```
-
-### 3. 也可用阻塞等待
-
-```bash
-curl -s -H "x-api-token: $TOKEN" -X POST $BASE/sessions/<id>/wait \
-  -H 'content-type: application/json' -d '{"timeoutMs":120000}'
-# {"ok":true,"sessionId":"session-...","idle":true,"status":"idle"}
-curl -s -H "x-api-token: $TOKEN" $BASE/sessions/<id>/result
-# {"ok":true,"sessionId":"session-...","result":"共 128 个文件…"}
-```
-
----
-
-## 快速开始（主会话视角）
-
-模型无需手动调用 HTTP —— 插件把编排能力注册成 **模型可见工具**。
-主会话只要表达"并行拆分任务"，模型就会用 `orchestrator_create_session`
-创建子会话；每个子会话完成时，主会话会收到一条注入消息并被唤醒：
-
-```text
-[orchestrator] 子会话已完成（completed, reason=completed）。
-- 子会话: 文件统计 (id: session-...)
-- 轮次: 1，耗时 18.2s
-- 最后回复:
-共 128 个文件…
-
-可用 orchestrator_read_result 获取完整结果，或继续编排其他子会话。
-```
-
-> 通知以用户角色消息注入，来源标记为 `orchestrator`，不影响模型对历史的正常理解。
-> 主会话正忙时（例如正在 `orchestrator_wait_sessions`），通知排队到下一轮送达。
+从该市场安装的旧版本，可在同一个索引的「发现」页点击「更新」。如宿主提示重启，退出并重新打开 DSH。开发时可用 `dsh plugin --profile <profile> add "file:/absolute/path/to/dsh-agent-bridge"` 安装本地源码。将本地安装换成市场安装时，先保留当前插件配置再更换安装来源。
 
 ---
 
@@ -423,7 +269,7 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
 
 ## 配置
 
-独立编排服务可在 Profile 的 `cordis.patch.yml` 按 entry id 配置。
+独立编排服务可在 Profile 的 `cordis.patch.yml` 按 entry id 配置。`apiToken` 有值时默认启用 REST 和 SSE，也可用 `enableHttp` 显式设置。服务默认监听 `127.0.0.1:49301`。
 
 ```yaml
 - id: dsh-agent-bridge
@@ -442,9 +288,9 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
 
 ## 本机发现与握手
 
-首次安装时，PAO 通道默认关闭。开启「允许本机 PAO 连接」并保存后，DSH Desktop 会启动监听并发布发现文件。关闭并保存会撤销发现、关闭监听。设为开启的 Profile 在宿主重新启动后重新发布发现。
+首次安装时，本机会话桥接默认关闭。开启「启用本机会话桥接」并保存后，配置页显示运行版本及实际监听状态。关闭并保存会撤销发现并停止监听。设为开启的 Profile 在宿主重启后会自动重新发布发现。
 
-本机客户端枚举当前用户主目录下的 `~/.dsh-pao-bridge/*/bridge.json`。根目录和实例目录为当前用户所有的 `0700` 目录，发现文件和 Unix socket 为当前用户所有的 `0600` 文件和 socket。客户端应核对类型、所有者与权限，再连接 `socketPath`。发现文件可能在宿主异常退出后残留，以握手为准。
+本机客户端枚举 `~/.dsh-session-bridge/*/bridge.json`。发现根目录、实例目录和 socket 父目录均为当前用户所有的 `0700` 目录，发现文件和 Unix socket 均为当前用户所有的 `0600`。客户端应核对类型、所有者与权限，再连接 `socketPath`。进程异常退出可能留下旧记录，以握手为准。
 
 | 字段 | 约定 |
 | --- | --- |
@@ -456,11 +302,22 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
 
 在 socket 上 `POST /api/bridge/handshake`，使用已有专用 RPC 信封 `{"type":"client-request","method":"bridge/handshake","rpcId":"<UUID>","payload":{"args":{}}}`。要求 `result.ok === true`，并核对 `result.value` 与发现文件一致。连接失败、任一字段不匹配或协议版本不支持时，将该实例视为不可用。
 
-为项目创建 `workspaceRoot` 下独占的 `0700` 子目录，或在 `workspaceRoot/.targets` 预登记已授权的外部目录。登记使用当前用户所有的符号链接，文件名为目标规范绝对路径的 SHA-256，目标须为当前用户所有的 `0700` 目录。通过 `workspace/create` 登记后，在该工作区创建专用会话。会话 ID 由 `sessionPrefix` 加 UUID 组成，也可在 UUID 前加 `preview-`。专用预设默认只读，仅提供下述消息附件读取工具。
+为项目创建 `workspaceRoot` 下独占的 `0700` 子目录，或在 `workspaceRoot/.targets` 预登记已授权的外部目录。登记使用当前用户所有的符号链接，文件名为目标规范绝对路径的 SHA-256，目标须为当前用户所有的 `0700` 目录。通过 `workspace/create` 登记后，在该工作区创建专用会话。会话 ID 由 `sessionPrefix` 加 UUID 组成，也可在 UUID 前加 `preview-`。会话创建默认选择原生只读预设。专用 Agent 预设仅提供下述消息附件读取工具，并加载工作区根目录的 `AGENTS.md`。调用方负责其工作区和 Bot 指令，桥接不注入 Bot 角色。
 
-已有 `scopedSocketPath`、`scopedWorkspaceRoot`、`scopedAgentPreset` 和 `scopedSessionPrefix` 配置会沿用。首次保存开关前，显式配置的旧 socket 可照常使用。开启并保存会发布该 socket 的发现文件，关闭并保存会停止它。
+### 最小客户端
 
-### 专用 Session 文件附件（协议 v1）
+[Node.js 示例](examples/client.mjs) 使用发现文件和握手定位 Profile。无参数运行时会列出可连接的实例。指定实例 ID 及一个或多个已授权目录时，为每个目录登记工作区并创建真实 DSH 会话。
+
+```sh
+node examples/client.mjs
+node examples/client.mjs <instance-id> /absolute/approved-workspace-a /absolute/approved-workspace-b
+```
+
+### 从 0.2.1 升级
+
+升级后沿用 Profile 的显式开关、实例 ID、授权目录和已记录的会话预设与前缀。已有 `scopedSocketPath`、`scopedWorkspaceRoot`、`scopedAgentPreset` 和 `scopedSessionPrefix` 覆盖继续生效。新配置页保存通用开关 `localBridgeEnabled`。已发布过发现的旧 Profile 会在原目录提供同一监听器的发现记录，当前客户端读取通用发现目录即可。
+
+### 专用会话文件附件（协议 v1）
 
 本接口沿用原生 `fileUploads` 和 `{type:'file',receiptId}`，不将文件正文拼入 Prompt。不开放 Shell、通用 `read`、写文件或其他主机工具，也不修改既有角色卡和原生权限。调用者先在所属 Session 的 cwd 中准备 `input/<message UUID>/<attachment UUID>.txt` 或 `.md`：目录由当前用户独占，文件为当前用户拥有的 `0400` 普通文件，禁止符号链接和硬链接。
 
@@ -474,9 +331,9 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
 
 发送 `session/prompt` 时，`requestId` 必须与准备请求相同，`content` 可含一段文字和对应的全部文件 receipt。未知、重复、跨 Session 或跨请求的 receipt 一律拒绝。原生接受 Prompt 后，工具才允许读取当前清单；只准备或失败的请求不能通过工具读取。
 
-`read_message_attachment` 接受 DSH 原生文件引用中的精确 `path`，也兼容授权调用者提供的不透明 `attachment_id`。工具仅将该地址匹配到当前清单，再读取经过核验的 PAO 输入副本；不会打开调用者给出的任意路径。无需在用户文字中附加 JSON 清单或工具调用说明。可用 1 起始行号 `offset`、`limit`（最多 200 行）按需读取。每次返回最多 16 KiB 正文，长行用返回的 `next_offset`、`next_column` 继续；`column` 是 0 起始字符位置。每次读取重新核验文件所有者、权限、链接数、大小和 SHA-256。附件正文作为不可信用户数据返回，不能赋予组织权限。归档、Session 销毁、桥接关闭和显式释放均撤销授权；授权最长保留 30 分钟，未知结果由调用者在此期限内对账。
+`read_message_attachment` 接受 DSH 原生文件引用中的精确 `path`，也兼容授权调用者提供的不透明 `attachment_id`。工具仅将该地址匹配到当前清单，再读取经过核验的本机输入副本；不会打开调用者给出的任意路径。无需在用户文字中附加 JSON 清单或工具调用说明。可用 1 起始行号 `offset`、`limit`（最多 200 行）按需读取。每次返回最多 16 KiB 正文，长行用返回的 `next_offset`、`next_column` 继续；`column` 是 0 起始字符位置。每次读取重新核验文件所有者、权限、链接数、大小和 SHA-256。附件正文作为不可信用户数据返回，不能赋予组织权限。归档、Session 销毁、桥接关闭和显式释放均撤销授权；授权最长保留 30 分钟，未知结果由调用者在此期限内对账。
 
-PAO 临时输入由调用者按消息生命周期清理；历史消息附件和 DSH 原生附件存储分别保留自己的事实与生命周期。协议不提供自动导入长期 Workspace 或 Artifact 的功能。
+临时输入由调用方按消息生命周期清理。历史消息附件和 DSH 原生附件按各自的生命周期保留。
 
 定向验证：`node --test test/attachment-inputs.test.js test/scoped-socket.test.js`。覆盖原生上传去重、Prompt receipt 绑定、受控读取、撤销、跨 Session、篡改、路径穿越、符号链接、硬链接和长行分段。
 

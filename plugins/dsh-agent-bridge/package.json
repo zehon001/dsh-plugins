@@ -1,13 +1,14 @@
 {
   "name": "dsh-agent-bridge",
-  "version": "0.2.1",
-  "description": "Connect PAO through a private local session bridge, or orchestrate DSH workspaces and sessions from local tools.",
+  "version": "0.2.2",
+  "description": "Connect local applications to DeepSeek Harness workspaces and sessions over a private Unix socket or loopback REST and SSE.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
   "files": [
     "lib",
     "locale",
+    "examples/client.mjs",
     "cordis.patch.yml",
     "LICENSE",
     "README.md"
@@ -22,7 +23,7 @@
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js && node --check lib/attachment-inputs.js && node --check lib/discovery.js && node --check lib/pao-bridge.js && node --check lib/client.js",
+    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js && node --check lib/attachment-inputs.js && node --check lib/discovery.js && node --check lib/compatibility.js && node --check lib/session-bridge.js && node --check lib/client.js && node --check examples/client.mjs",
     "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
@@ -42,6 +43,8 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "local-bridge",
+    "unix-socket",
     "orchestration",
     "workspace",
     "session",

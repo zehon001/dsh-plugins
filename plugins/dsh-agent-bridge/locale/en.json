@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Agent Bridge",
-    "description": "Connect local PAO to a dedicated DeepSeek Harness session bridge."
+    "description": "Connect local applications to scoped DeepSeek Harness sessions. Loopback REST and SSE support local orchestration."
   }
 }

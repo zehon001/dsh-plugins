@@ -322,7 +322,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 	await clearStaleSocket(socketPath);
 	const unregister = await ctx.agentPresets.register({
 		id: preset,
-		name: '桥接工作区会话',
+		name: 'Local bridge session',
 		plugins: [
 			{ id: 'no-tools', name: 'dsh-agent-bridge/restrict-tools' },
 			{
@@ -330,13 +330,6 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 				config: {
 					maxBytes: 1048576, maxSourceBytes: 1048576, projectRootMarkers: [],
 					instructionFileCandidates: ['AGENTS.md'], localInstructionFileCandidates: [],
-				},
-			},
-			{
-				id: 'persona', name: '@deepseek-ai/dsh-persona',
-				config: {
-					prefix: 'Use the supplied bot instructions and conversation scope to answer the latest user request. Keep filesystem locations and private host details out of replies.',
-					complete: true, includeRuntimeContext: false,
 				},
 			},
 		],

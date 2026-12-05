@@ -10,9 +10,10 @@
 // ---------------------------------------------------------------------------
 
 import Schema from '@deepseek-ai/schemastery';
+import { previousEnabledKey } from './compatibility.js';
 import { OrchestratorCore } from './core.js';
 import { startHttpServer } from './http.js';
-import { mountPaoBridge } from './pao-bridge.js';
+import { mountSessionBridge } from './session-bridge.js';
 import { mountTools } from './tools.js';
 
 export const name = 'dsh-agent-bridge';
@@ -23,7 +24,7 @@ export const ENTRY_ID = name;
 //（读写 API）→ 必需。HTTP 为插件自建的独立回环服务，不依赖宿主 webServer。
 export const inject = ['sessions', 'agents', 'workspaceRegistry', 'sessionController'];
 
-const paoSetting = Schema.boolean().description('Allow local PAO connections over the private Unix socket');
+const bridgeSetting = Schema.boolean().description('Enable the local session bridge');
 
 export const Config = Schema.object({
 	enableHttp: Schema.boolean().description('Start the standalone loopback HTTP gateway (defaults to enabled when apiToken is set)'),
@@ -36,12 +37,13 @@ export const Config = Schema.object({
 	maxSummaryChars: Schema.number().default(4000).description('Maximum characters of the result summary sent in notifications'),
 	webhookTimeoutMs: Schema.number().default(8000).description('Webhook POST timeout in milliseconds'),
 	heartbeatMs: Schema.number().default(25000).description('SSE heartbeat interval in milliseconds'),
-	paoEnabled: paoSetting.volatile?.() ?? paoSetting,
+	localBridgeEnabled: bridgeSetting.volatile?.() ?? bridgeSetting,
+	[previousEnabledKey]: Schema.boolean(),
 	scopedSocketPath: Schema.string().default('').description('Optional explicit Unix socket for existing scoped clients'),
 	scopedWorkspaceRoot: Schema.string().default('').description('Private parent directory for scoped workspaces'),
 	scopedAgentPreset: Schema.string().default('bridge-read-only').description('Agent preset ID for scoped sessions'),
 	scopedSessionPrefix: Schema.string().default('session-bridge-').description('Session ID prefix reserved for the scoped socket'),
-}).description('Workspace & session orchestration for agents and external tools');
+}).description('Local workspace and session bridge for DeepSeek Harness');
 
 /** 解包 cordis volatile 配置盒（设置面板热更新写入的是盒装值）。 */
 export function unwrapConfig(value) {
@@ -102,10 +104,10 @@ export function apply(ctx, config = {}) {
 			});
 	}
 
-	mountPaoBridge(ctx, () => unwrapConfig(config.paoEnabled), resolved.scopedSocketPath ? {
+	mountSessionBridge(ctx, config, resolved.scopedSocketPath ? {
 		socketPath: resolved.scopedSocketPath,
 		workspaceRoot: resolved.scopedWorkspaceRoot,
-		preset: resolved.scopedAgentPreset ?? 'bridge-read-only',
+		agentPreset: resolved.scopedAgentPreset ?? 'bridge-read-only',
 		sessionPrefix: resolved.scopedSessionPrefix ?? 'session-bridge-',
 	} : undefined);
 

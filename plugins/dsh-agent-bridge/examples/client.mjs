@@ -1,124 +1,88 @@
 #!/usr/bin/env node
-// ---------------------------------------------------------------------------
-// dsh-agent-bridge —— 第三方 Node 客户端示例
-//
-// 用法：
-//   node examples/client.mjs <api-token> [base-url] [workspace-dir]
-//
-// 演示：创建工作区、创建对话、订阅 SSE 完成事件、读取最终结果。
-// ---------------------------------------------------------------------------
+import { randomUUID } from 'node:crypto';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
+import { request } from 'node:http';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+const root = join(await realpath(homedir()), '.dsh-session-bridge');
+const instancePattern = /^[0-9a-f]{32}$/;
 
-const TOKEN = process.argv[2];
-if (TOKEN === undefined) {
-	console.error('usage: node client.mjs <api-token> [base-url] [workspace-dir]');
-	process.exit(1);
-}
-const BASE = process.argv[3] ?? 'http://127.0.0.1:49301';
-const WORKSPACE_DIR = process.argv[4] ?? await mkdtemp(join(tmpdir(), 'dsh-orch-'));
-const PREFIX = `${BASE}/api/orchestrator`;
-
-function client(token) {
-	const call = async (method, path, body) => {
-		const response = await fetch(`${PREFIX}${path}`, {
-			method,
-			headers: {
-				'x-api-token': token,
-				...(body === undefined ? {} : { 'content-type': 'application/json' }),
-			},
-			body: body === undefined ? undefined : JSON.stringify(body),
-		});
-		const json = await response.json();
-		if (json.ok !== true) throw new Error(`${method} ${path} failed: ${json.error?.code} ${json.error?.message}`);
-		return json;
-	};
-	return {
-		health: () => call('GET', '/health'),
-		listWorkspaces: () => call('GET', '/workspaces'),
-		createWorkspace: (path, title) => call('POST', '/workspaces', { path, title }),
-		createSession: (payload) => call('POST', '/sessions', payload),
-		sessionStatus: (id) => call('GET', `/sessions/${encodeURIComponent(id)}`),
-		sessionResult: (id) => call('GET', `/sessions/${encodeURIComponent(id)}/result`),
-		listSessions: (workspaceId) => call('GET', `/workspaces/${encodeURIComponent(workspaceId)}/sessions`),
-		wait: (id, timeoutMs) => call('POST', `/sessions/${encodeURIComponent(id)}/wait`, { timeoutMs }),
-	};
+async function requirePrivate(path, type, mode) {
+	const info = await lstat(path);
+	if (!info[type]() || info.uid !== process.getuid() || (info.mode & 0o777) !== mode) {
+		throw new Error(`Unexpected owner, type or mode on ${path}`);
+	}
 }
 
-/** 订阅 SSE，等待指定会话的完成事件。 */
-function waitForCompletion(token, sessionId, timeoutMs = 180_000) {
+function call(socketPath, method, args = {}) {
 	return new Promise((resolve, reject) => {
-		const controller = new AbortController();
-		const timer = setTimeout(() => {
-			controller.abort();
-			reject(new Error('SSE timeout'));
-		}, timeoutMs);
-		(async () => {
+		const req = request({
+			socketPath, agent: false, method: 'POST', path: `/api/${method}`,
+			headers: { 'Content-Type': 'application/json' },
+		}, async (response) => {
 			try {
-				const response = await fetch(`${PREFIX}/events`, {
-					headers: { 'x-api-token': token, accept: 'text/event-stream' },
-					signal: controller.signal,
-				});
-				const reader = response.body.getReader();
-				const decoder = new TextDecoder();
-				let buffer = '';
-				for (;;) {
-					const { value, done } = await reader.read();
-					if (done) break;
-					buffer += decoder.decode(value, { stream: true });
-					let boundary;
-					while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-						const frame = buffer.slice(0, boundary);
-						buffer = buffer.slice(boundary + 2);
-						const eventLine = frame.split('\n').find((l) => l.startsWith('event: '));
-						const dataLine = frame.split('\n').find((l) => l.startsWith('data: '));
-						if (!eventLine || !dataLine) continue;
-						const type = eventLine.slice(7).trim();
-						const data = JSON.parse(dataLine.slice(6));
-						if (type === 'session.completed' && data.sessionId === sessionId) {
-							clearTimeout(timer);
-							controller.abort();
-							resolve(data);
-							return;
-						}
-					}
+				let body = '';
+				for await (const chunk of response.setEncoding('utf8')) body += chunk;
+				const { result } = JSON.parse(body);
+				if (response.statusCode !== 200 || result?.ok !== true) {
+					throw new Error(`${method}: ${result?.error?.code ?? response.statusCode}`);
 				}
-				clearTimeout(timer);
-				reject(new Error('SSE stream ended before completion'));
-			} catch (error) {
-				if (controller.signal.aborted) return;
-				clearTimeout(timer);
-				reject(error);
-			}
-		})();
+				resolve(result.value);
+			} catch (error) { reject(error); }
+		});
+		req.on('error', reject);
+		req.setTimeout(5000, () => req.destroy(new Error(`${method}: timed out`)));
+		req.end(JSON.stringify({ type: 'client-request', method, rpcId: randomUUID(), payload: { args } }));
 	});
 }
 
-const api = client(TOKEN);
-console.log('health:', await api.health());
+async function connect(instanceId) {
+	if (!instancePattern.test(instanceId)) throw new Error('Invalid instance ID');
+	const directory = join(root, instanceId);
+	const manifest = join(directory, 'bridge.json');
+	await requirePrivate(directory, 'isDirectory', 0o700);
+	await requirePrivate(manifest, 'isFile', 0o600);
+	const bridge = JSON.parse(await readFile(manifest, 'utf8'));
+	if (bridge.instanceId !== instanceId || bridge.plugin !== 'dsh-agent-bridge'
+		|| bridge.protocolVersion !== 1 || bridge.transport !== 'unix-http' || !isAbsolute(bridge.socketPath)) {
+		throw new Error('Unsupported discovery record');
+	}
+	await requirePrivate(dirname(bridge.socketPath), 'isDirectory', 0o700);
+	await requirePrivate(bridge.socketPath, 'isSocket', 0o600);
+	const rpc = (method, args) => call(bridge.socketPath, method, args);
+	if (!isDeepStrictEqual(await rpc('bridge/handshake'), bridge)) throw new Error('Stale discovery record');
+	return { bridge, rpc };
+}
 
-const workspace = await api.createWorkspace(WORKSPACE_DIR, 'Node 客户端演示');
-console.log('workspace:', workspace.workspace.path, workspace.workspace.workspaceId);
-
-const created = await api.createSession({
-	workspaceId: workspace.workspace.workspaceId,
-	title: '演示任务',
-	prompt: '用三句话介绍这个目录里有什么。',
-});
-console.log('session created:', created.sessionId, 'promptAccepted=', created.promptAccepted);
-
-console.log('listening SSE for completion…');
-const completed = await waitForCompletion(TOKEN, created.sessionId);
-console.log('completed event:', {
-	outcome: completed.outcome,
-	durationMs: completed.durationMs,
-	summary: completed.summary?.slice(0, 120),
-});
-
-const result = await api.sessionResult(created.sessionId);
-console.log('final result:', result.result.slice(0, 400));
-
-console.log('workspace sessions:', (await api.listSessions(workspace.workspace.workspaceId)).sessions
-	.map((s) => `${s.sessionId} running=${s.running}`));
+try {
+	await requirePrivate(root, 'isDirectory', 0o700);
+	const [instanceId, ...directories] = process.argv.slice(2);
+	if (instanceId === undefined) {
+		for (const id of (await readdir(root)).filter(name => instancePattern.test(name))) {
+			try {
+				const { bridge } = await connect(id);
+				console.log(bridge.instanceId, bridge.profile, bridge.pluginVersion);
+			} catch { /* A stopped or disconnected instance is not usable. */ }
+		}
+	} else {
+		if (!directories.length) throw new Error('Usage: node client.mjs <instance-id> <approved-workspace> [...]');
+		const { bridge, rpc } = await connect(instanceId);
+		for (const directory of directories) {
+			const path = await realpath(directory);
+			const { workspace } = await rpc('workspace/create', { request: { path } });
+			const sessionId = bridge.sessionPrefix + randomUUID();
+			const created = await rpc('session/create', {
+				request: { workspaceId: workspace.workspaceId, sessionId, permission: 'read-only' },
+			});
+			if (created.sessionId !== sessionId || created.agentPreset !== bridge.agentPreset) {
+				throw new Error('Unexpected session identity or preset');
+			}
+			console.log(JSON.stringify({ workspaceId: workspace.workspaceId, sessionId }));
+		}
+	}
+} catch (error) {
+	console.error(error.message);
+	process.exitCode = 1;
+}

@@ -4,7 +4,7 @@ DeepSeek Harness 插件合集。
 
 | 插件 | 用途 |
 | --- | --- |
-| [DSH Agent 桥接插件](plugins/dsh-agent-bridge/) | 通过私有 Unix socket 连接本机 PAO，也可为 Blueprint Studio 等本机工具提供回环 REST 和 SSE。 |
+| [DSH Agent 桥接插件](plugins/dsh-agent-bridge/) | 本机应用可通过私有 Unix socket 连接授权范围内的 DSH 会话，或通过回环 REST 和 SSE 编排工作区与会话。 |
 
 ## 从插件市场安装
 
@@ -12,7 +12,7 @@ DeepSeek Harness 插件合集。
 
 [https://raw.githubusercontent.com/zehon001/dsh-plugins/main/marketplace.json](https://raw.githubusercontent.com/zehon001/dsh-plugins/main/marketplace.json)
 
-连接 PAO 时，在「已安装 → DSH Agent 桥接插件」启用插件，打开相应组件的「配置」，开启「允许本机 PAO 连接」并保存。 [发现与握手](plugins/dsh-agent-bridge/README.md#本机发现与握手)
+在「已安装 → DSH Agent 桥接插件」启用插件，打开对应组件的「配置」，开启「启用本机会话桥接」并保存。市场安装的旧版本可在同一个索引的「发现」页更新。 [本机发现与握手](plugins/dsh-agent-bridge/README.md#本机发现与握手)
 
 ## 本地安装
 

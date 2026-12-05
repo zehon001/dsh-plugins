@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Agent 桥接插件",
-    "description": "通过专用会话桥接连接本机 PAO 与 DeepSeek Harness。"
+    "description": "让本机应用连接授权范围内的 DeepSeek Harness 会话，并通过回环 REST 和 SSE 编排工作区与会话。"
   }
 }

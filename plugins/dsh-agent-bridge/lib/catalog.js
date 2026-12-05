@@ -18,11 +18,6 @@ function dshHome() {
 	return process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh');
 }
 
-/** DSH profile（BP_DSH_PROFILE 覆盖；桌面端缺省 desktop） */
-function dshProfile() {
-	return process.env.BP_DSH_PROFILE?.trim() || 'desktop';
-}
-
 /**
  * 解析 settings.yaml 的模型目录（llm-pi-ai.providers.*.models[]）：
  * 逐行缩进扫描——`models:` 开块，`- id:` 开新条目，条目内收集 name 与
@@ -123,10 +118,10 @@ export function parseDshPermissionConfig(text) {
 	return { presets, defaultPreset };
 }
 
-function legacyModels() {
+function legacyModels(home) {
 	try {
 		return parseDshModelCatalog(
-			fs.readFileSync(path.join(dshHome(), 'settings.yaml'), 'utf8'),
+			fs.readFileSync(path.join(home, 'settings.yaml'), 'utf8'),
 		).map((model) => ({ ...model, name: model.name || model.id }));
 	} catch {
 		return [];
@@ -134,12 +129,13 @@ function legacyModels() {
 }
 
 /** 模型列表与默认值取自同一份宿主目录。 */
-export async function readCapabilityCatalog(sessionController) {
+export async function readCapabilityCatalog(sessionController, profile) {
+	const home = profile?.home ?? dshHome();
 	const live = typeof sessionController?.modelCatalog === 'function'
 		? await sessionController.modelCatalog()
 		: null;
 	const models = live === null
-		? legacyModels()
+		? legacyModels(home)
 		: live.groups.filter(({ id }) => live.routableProviders.includes(id))
 			.flatMap(({ id: provider, models: entries }) => entries.map((model) => ({
 				id: model.id,
@@ -150,9 +146,8 @@ export async function readCapabilityCatalog(sessionController) {
 	let permissions = [];
 	let defaultPreset = '';
 	try {
-		const perm = parseDshPermissionConfig(
-			fs.readFileSync(path.join(dshHome(), 'profiles', dshProfile(), 'cordis.patch.yml'), 'utf8'),
-		);
+		const patch = profile?.patchPath ?? path.join(home, 'profiles', 'desktop', 'cordis.patch.yml');
+		const perm = parseDshPermissionConfig(fs.readFileSync(patch, 'utf8'));
 		permissions = perm.presets;
 		defaultPreset = perm.defaultPreset;
 	} catch {

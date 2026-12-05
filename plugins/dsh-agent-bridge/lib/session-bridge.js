@@ -1,23 +1,23 @@
 import pkg from '../package.json' with { type: 'json' };
 import { releaseAttachments } from './attachment-inputs.js';
+import { bridgeEnabled } from './compatibility.js';
 import { protocolVersion, startDiscoveredBridge } from './discovery.js';
-import { startScopedServer } from './scoped-socket.js';
 
-export function mountPaoBridge(ctx, readEnabled, legacy) {
+export function mountSessionBridge(ctx, config, scopedOptions) {
 	let state = typeof process.getuid === 'function' ? 'unavailable' : 'unsupported';
 
-	// The desktop Remote reports status only. All PAO operations use the private socket.
+	// This Remote is private to the configuration page.
 	ctx.inject(['typertGateway'], async (remote) => {
 		const { Remote, TypertRemoteService } = await import('@deepseek-ai/dsh-typert-protocol');
-		class PaoBridgeStatus extends TypertRemoteService {
+		class SessionBridgeStatus extends TypertRemoteService {
 			constructor(context) {
-				super(context, 'paoBridge');
+				super(context, 'sessionBridge');
 				Remote(this.status, { name: 'status', addInitializer: initialize => initialize.call(this) });
 			}
 
-			status() { return { state, pluginVersion: pkg.version, protocolVersion }; }
+			status() { return { state, enabled: bridgeEnabled(config), pluginVersion: pkg.version, protocolVersion }; }
 		}
-		await remote.plugin(PaoBridgeStatus);
+		await remote.plugin(SessionBridgeStatus);
 	});
 	if (state === 'unsupported') return;
 
@@ -29,29 +29,26 @@ export function mountPaoBridge(ctx, readEnabled, legacy) {
 		let disposed = false;
 
 		function reconcile() {
-			const enabled = readEnabled();
-			const mode = enabled === true ? 'listening' : enabled === undefined && legacy ? 'legacy' : 'off';
-			if (requested === mode && state !== 'failed') return;
-			requested = mode;
+			const enabled = bridgeEnabled(config);
+			if (requested === enabled && state !== 'failed') return;
+			requested = enabled;
 			pending = pending.then(async () => {
-				if (disposed || requested !== mode) return;
+				if (disposed || requested !== enabled) return;
 				if (running) {
 					state = 'stopping';
 					const previous = running;
 					running = undefined;
 					await previous.close();
 				}
-				if (disposed || requested !== mode) return;
-				if (mode !== 'off') {
+				if (disposed || requested !== enabled) return;
+				if (enabled) {
 					state = 'starting';
-					running = mode === 'legacy'
-						? await startScopedServer(scope, legacy)
-						: await startDiscoveredBridge(scope, scope.get('profileContext'), legacy);
+					running = await startDiscoveredBridge(scope, scope.get('profileContext'), scopedOptions);
 				}
-				state = mode;
+				state = enabled ? 'listening' : 'off';
 			}).catch((error) => {
 				state = 'failed';
-				scope.logger?.error?.(`[orchestrator] PAO bridge: ${error.message}`);
+				scope.logger?.error?.(`[dsh-agent-bridge] Local session bridge: ${error.message}`);
 			});
 		}
 
@@ -62,7 +59,7 @@ export function mountPaoBridge(ctx, readEnabled, legacy) {
 			await pending;
 			state = 'unavailable';
 			await running?.close();
-		}, 'orchestrator: PAO bridge');
+		}, 'dsh-agent-bridge: local session bridge');
 		reconcile();
 	});
 }

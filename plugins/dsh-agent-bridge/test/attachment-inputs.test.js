@@ -8,7 +8,7 @@ import { admitAttachments, prepareAttachments, readAttachment, releaseAttachment
 
 async function fixture(t, content = '第一行\n附件校验：纸鸢七三') {
 	const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-input-')));
-	const agent = { id: 'session-pao-' + randomUUID(), ctx: { fs: { processPathFromHostPath: path => path } } };
+	const agent = { id: 'session-bridge-' + randomUUID(), ctx: { fs: { processPathFromHostPath: path => path } } };
 	const signal = new AbortController().signal;
 	t.after(async () => { releaseAttachments(agent.id); await rm(cwd, { recursive: true, force: true }); });
 	const messageId = randomUUID(), attachmentId = randomUUID();
