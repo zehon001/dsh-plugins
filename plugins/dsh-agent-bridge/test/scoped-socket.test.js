@@ -52,10 +52,11 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 			set: (session, value) => { session.permission = value; },
 		},
 		workspaceRegistry: {
+			archivedSessionIds: [],
 			list: () => [workspace],
 			get: (id) => id === workspace.id ? workspace : undefined,
 			archiveSession: async (sessionId) => {
-				workspace.sessionIds = workspace.sessionIds.filter((id) => id !== sessionId);
+				ctx.workspaceRegistry.archivedSessionIds.push(sessionId);
 			},
 		},
 		workspaceController: { create: async ({ path }) => ({ workspace: { path } }) },
@@ -183,6 +184,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await rpc('session/archive', { ...session, workspacePath: root })).error.code, 'bridge/session-scope');
 		assert.equal((await rpc('session/archive', { ...session, workspacePath: path })).value.archived, true);
 		assert.equal((await rpc('session/projections', session)).error.code, 'bridge/session-scope');
+		assert.equal((await rpc('session/create', session)).error.code, 'bridge/session-scope');
 	} finally {
 		await handler.close();
 	}

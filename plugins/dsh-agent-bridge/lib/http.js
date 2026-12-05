@@ -42,10 +42,10 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import pkg from '../package.json' with { type: 'json' };
 import { readCapabilityCatalog } from './catalog.js';
 
 const PREFIX = '/api/orchestrator';
-const VERSION = '0.2.0';
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 49301;
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
@@ -404,7 +404,7 @@ export function createHttpHandler(core, options = {}) {
 			ok(res, {
 				ok: true,
 				plugin: 'dsh-agent-bridge',
-				version: VERSION,
+				version: pkg.version,
 				pid: process.pid,
 				host: info.host,
 				port: info.port,
@@ -421,7 +421,7 @@ export function createHttpHandler(core, options = {}) {
 			ok(res, {
 				ok: true,
 				plugin: 'dsh-agent-bridge',
-				version: VERSION,
+				version: pkg.version,
 				platform: 'dsh',
 				connected: true,
 				models: catalog.models,

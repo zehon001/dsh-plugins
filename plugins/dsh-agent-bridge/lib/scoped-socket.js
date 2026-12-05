@@ -15,7 +15,7 @@ function deny(code, message) {
 	throw Object.assign(new Error(message), { code });
 }
 
-async function checkDirectory(directory) {
+export async function checkDirectory(directory) {
 	const info = await lstat(directory);
 	if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0
 		|| await realpath(directory) !== directory) {
@@ -66,7 +66,8 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 
 	function checkSessionId(sessionId) {
 		if (typeof sessionId !== 'string' || !sessionId.startsWith(sessionPrefix)
-			|| !sessionSuffix.test(sessionId.slice(sessionPrefix.length))) {
+			|| !sessionSuffix.test(sessionId.slice(sessionPrefix.length))
+			|| ctx.workspaceRegistry.archivedSessionIds?.includes(sessionId)) {
 			deny('bridge/session-scope', 'Session ID is outside the scoped bridge');
 		}
 	}
@@ -306,10 +307,13 @@ async function clearStaleSocket(socketPath) {
 }
 
 /** Start the owner-only scoped gateway with only a confined message attachment reader. */
-export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix }) {
+export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix, handshake }) {
 	if (typeof process.getuid !== 'function' || !isAbsolute(socketPath) || !isAbsolute(workspaceRoot)
 		|| !/^session-[a-z0-9-]+-$/.test(sessionPrefix)) {
 		throw new Error('The scoped bridge requires Unix paths and a dedicated session prefix');
+	}
+	if (Buffer.byteLength(socketPath) > (process.platform === 'darwin' ? 103 : 107)) {
+		throw new Error('The scoped Unix socket path is too long');
 	}
 	await mkdir(dirname(socketPath), { mode: 0o700, recursive: true });
 	await checkDirectory(dirname(socketPath));
@@ -337,15 +341,17 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 			},
 		],
 	});
-	const dispatch = scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix });
+	const runRequest = scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix });
+	const dispatch = (method, request, signal) => method === 'bridge/handshake' && handshake
+		? handshake
+		: runRequest(method, request, signal);
 	const server = createServer((request, response) => { void handle(dispatch, request, response); });
 	const close = async () => {
 		await new Promise((resolve) => {
 			server.close(resolve);
 			server.closeAllConnections();
 		});
-		await unregister();
-		clearAttachmentSessions(sessionPrefix);
+		try { await unregister(); } finally { clearAttachmentSessions(sessionPrefix); }
 	};
 	try {
 		await new Promise((resolve, reject) => {

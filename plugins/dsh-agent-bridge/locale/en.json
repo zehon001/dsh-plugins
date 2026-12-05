@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Agent Bridge",
+    "description": "Connect local PAO to a dedicated DeepSeek Harness session bridge."
+  }
+}

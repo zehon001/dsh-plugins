@@ -2,6 +2,8 @@
 
 包名 `dsh-agent-bridge`。
 
+在 DSH Desktop 安装插件后，从「插件 → 已安装 → DSH Agent 桥接插件 → 配置」开启「允许本机 PAO 连接」并保存。页面会显示正在运行的桥接版本和监听状态。 [本机发现与握手](#本机发现与握手)
+
 让 **DSH 内部（Agent 工具层）** 与 **外部第三方工具（HTTP API 层）** 都能编排 DSH 的工作区与会话，并在会话完成时获得**实时通知**。
 
 ```text
@@ -32,6 +34,7 @@
 
 - [能力清单](#能力清单)
 - [安装](#安装)
+- [本机发现与握手](#本机发现与握手)
 - [快速开始（第三方工具视角）](#快速开始第三方工具视角)
 - [快速开始（主会话视角）](#快速开始主会话视角)
 - [REST API 参考](#rest-api-参考)
@@ -108,7 +111,9 @@ dsh plugin --profile blueprint-studio peers check
 启动该 profile。Studio 使用 `BP_DSH_PROFILE=blueprint-studio` 和
 `BP_DSH_URL=http://127.0.0.1:<桥接端口>` 连接。
 
-### macOS 桌面端
+### macOS 桌面端开发安装
+
+普通安装与更新使用 DSH 插件页的索引源。下面的脚本供本地插件开发使用。
 
 ```bash
 bash scripts/install-desktop.sh
@@ -117,7 +122,7 @@ bash scripts/install-desktop.sh
 安装脚本将本地包加入桌面 profile 的依赖和 `dsh.profile.bundles`，并重新安装依赖。
 修改后重启桌面 DSH 以加载更新。
 
-### 验证加载
+### 验证独立 HTTP 服务
 
 ```bash
 TOKEN=$(python3 - <<'PY'
@@ -128,13 +133,12 @@ print(m.group(1) if m else '')
 PY
 )
 curl -H "x-api-token: $TOKEN" http://127.0.0.1:49301/api/orchestrator/health
-# {"ok":true,"plugin":"dsh-agent-bridge","version":"0.2.0","port":49301,"toolsMounted":true,...}
+# {"ok":true,"plugin":"dsh-agent-bridge","version":"0.2.1","port":49301,"toolsMounted":true,...}
 ```
 
 ### 独立 HTTP 服务
 
-插件自建独立回环 HTTP 服务（默认 `127.0.0.1:49301`），不注册到 DSH 原生 webServer。
-端口固定，外部工具直接访问；`host` / `port` 可在配置中覆盖。
+设置 `apiToken` 会启用独立回环 HTTP 服务（默认 `127.0.0.1:49301`）。`enableHttp` 可显式覆盖启用状态，`host` 和 `port` 可在配置中覆盖。
 
 ---
 
@@ -399,26 +403,7 @@ x-dsh-orchestrator-event: session.completed
 
 ## 认证
 
-**所有端点（含 GET 与 SSE）都先认证**，再进入业务逻辑。支持两种通道：
-
-### 通道 A：DSH 浏览器会话 Cookie（默认，零配置）
-
-复用 DSH 自身的安全模型，通过 `connection.requestRejection()` 校验：
-
-1. **Host/Origin 栅栏**：仅接受指向本机监听地址（或受信任 Host）的请求；
-   跨站 `Origin`、`sec-fetch-site: cross-site` 一律 403。
-2. **浏览器会话 Cookie**：先经 `/connect?token=<启动令牌>` 换取 Cookie。
-   启动令牌由 `dsh web` 启动日志打印，桌面端由 GUI URL 的 `?token=` 提供。
-
-```bash
-TOKEN=<GUI URL 里的 token>
-curl -c cookies.txt "http://127.0.0.1:<port>/connect?token=$TOKEN" -o /dev/null
-curl -b cookies.txt "http://127.0.0.1:<port>/api/orchestrator/workspaces"
-```
-
-### 通道 B：插件 API Token（适合常驻第三方工具）
-
-在插件配置里设置 `apiToken` 后，请求可携带以下任一凭据（无需先换 Cookie）：
+独立 HTTP 服务只接受回环连接。设置 `apiToken` 后，除 `/livez` 外，每个请求都须用下列方式之一携带该 token。
 
 ```bash
 curl -H "x-api-token: <apiToken>" ...          # 请求头
@@ -434,20 +419,11 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     apiToken: '请替换为随机长字符串'
 ```
 
-> Host/Origin 栅栏对 token 通道同样生效：跨站 `Origin` 仍返回 403，因此网页无法
-> 借 token 发起跨站请求。若宿主绑定到非环回地址，请务必设置强随机 `apiToken`。
-
-### 其他说明
-
-- **浏览器页面**：与 DSH Web GUI 同源时自动携带 Cookie；插件默认不发送 CORS 头，
-  第三方跨域页面只能经由服务端转发访问。
-- **安全提示**：Cookie 与 API Token 都等价于本机编排权限，请勿泄露给不可信代码。
-
 ---
 
 ## 配置
 
-配置位于 profile 的 `cordis.patch.yml`（按 entry id 覆盖）：
+独立编排服务可在 Profile 的 `cordis.patch.yml` 按 entry id 配置。
 
 ```yaml
 - id: dsh-agent-bridge
@@ -456,7 +432,7 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     host: '127.0.0.1'           # 监听地址（仅回环）
     port: 49301                 # 监听端口
     enableTools: true           # 注册 orchestrator_* 模型工具
-    apiToken: ''                # 第三方 API Token；空 = 仅允许本机回环访问
+    apiToken: '请替换为随机长字符串'
     notifyParentSession: true   # 子会话完成时唤醒父会话
     parentNotifyOnInterrupted: true  # 非成功终态也通知父会话
     maxSummaryChars: 4000       # 通知中携带的结果摘要上限
@@ -464,18 +440,25 @@ curl "...?token=<apiToken>"                     # 查询参数（SSE/EventSource
     heartbeatMs: 25000          # SSE 心跳间隔
 ```
 
-### 只读会话 Unix socket
+## 本机发现与握手
 
-同一个 `dsh-agent-bridge` 可以为本机工作台启用 Unix socket。在现有 `dsh-agent-bridge` 配置中增加以下字段，并重启 DSH。
+首次安装时，PAO 通道默认关闭。开启「允许本机 PAO 连接」并保存后，DSH Desktop 会启动监听并发布发现文件。关闭并保存会撤销发现、关闭监听。设为开启的 Profile 在宿主重新启动后重新发布发现。
 
-```yaml
-    scopedSocketPath: '/absolute/private/runtime/dsh.sock'
-    scopedWorkspaceRoot: '/absolute/private/runtime/workspaces'
-    scopedAgentPreset: 'bridge-read-only'
-    scopedSessionPrefix: 'session-bridge-'
-```
+本机客户端枚举当前用户主目录下的 `~/.dsh-pao-bridge/*/bridge.json`。根目录和实例目录为当前用户所有的 `0700` 目录，发现文件和 Unix socket 为当前用户所有的 `0600` 文件和 socket。客户端应核对类型、所有者与权限，再连接 `socketPath`。发现文件可能在宿主异常退出后残留，以握手为准。
 
-Socket 和工作区根目录由当前用户独占，目录权限为 `0700`，socket 为 `0600`。会话 ID 使用配置的前缀加 UUID，沙盒可加 `preview-`。专用 Agent 预设仅允许下述消息附件读取工具，桥接核对会话的工作目录和权限预设。会话创建默认使用只读。未配置 `scopedSocketPath` 时只启动现有回环接口。
+| 字段 | 约定 |
+| --- | --- |
+| `plugin`、`pluginVersion`、`protocolVersion` | 插件名固定为 `dsh-agent-bridge`，插件版本来自已加载的包，协议版本为整数 `1`。 |
+| `instanceId`、`profile`、`profileDirectory` | 实例 ID 是 DSH 规范 Profile 目录路径的 SHA-256 前 32 个十六进制字符。用它区分同名 Profile，并在重启后重新选中同一实例。 |
+| `connectionId` | 每次启动监听生成的 UUID。发现与握手必须来自同一次监听。 |
+| `transport`、`socketPath` | 传输类型为 `unix-http`，使用清单提供的 Unix socket 绝对路径。 |
+| `workspaceRoot`、`agentPreset`、`sessionPrefix` | 专用工作区登记根目录、DSH Agent 预设及分配给此 Profile 的会话前缀。客户端使用返回值。 |
+
+在 socket 上 `POST /api/bridge/handshake`，使用已有专用 RPC 信封 `{"type":"client-request","method":"bridge/handshake","rpcId":"<UUID>","payload":{"args":{}}}`。要求 `result.ok === true`，并核对 `result.value` 与发现文件一致。连接失败、任一字段不匹配或协议版本不支持时，将该实例视为不可用。
+
+为项目创建 `workspaceRoot` 下独占的 `0700` 子目录，或在 `workspaceRoot/.targets` 预登记已授权的外部目录。登记使用当前用户所有的符号链接，文件名为目标规范绝对路径的 SHA-256，目标须为当前用户所有的 `0700` 目录。通过 `workspace/create` 登记后，在该工作区创建专用会话。会话 ID 由 `sessionPrefix` 加 UUID 组成，也可在 UUID 前加 `preview-`。专用预设默认只读，仅提供下述消息附件读取工具。
+
+已有 `scopedSocketPath`、`scopedWorkspaceRoot`、`scopedAgentPreset` 和 `scopedSessionPrefix` 配置会沿用。首次保存开关前，显式配置的旧 socket 可照常使用。开启并保存会发布该 socket 的发现文件，关闭并保存会停止它。
 
 ### 专用 Session 文件附件（协议 v1）
 
@@ -499,9 +482,7 @@ PAO 临时输入由调用者按消息生命周期清理；历史消息附件和 
 
 Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结果从 `result.value` 读取。`session/modelCatalog` 和 `permissionPresets/catalog` 返回 DSH 的实时目录。`session/create` 与 `session/permission` 接收当前目录中的 `permission` 预设。后者使用 `sessionId` 和 `workspaceId` 更新指定会话。
 
-`session/selectModel` 和 `session/prompt` 接收 `sessionId`、`workspaceId`、`permission`、`selection`（`provider`、`model` 和可选 `reasoning`）及 `followDefault`。跟随默认模型时，调用使用当前默认快照。显式选择思考强度时将 `followDefaultReasoning` 设为 `false`。型号和强度都须在 DSH 的实时目录中可用。`session/archive` 归档指定范围内的会话。
-
-工作台可在工作区根目录的 `.targets` 下登记自定义目录。登记使用符号链接，文件名为规范绝对路径的 SHA-256，目标须为当前用户独占的 `0700` 目录。
+`session/selectModel` 和 `session/prompt` 接收 `sessionId`、`workspaceId`、`permission`、`selection`（`provider`、`model` 和可选 `reasoning`）及 `followDefault`。显式选择模型时设 `followDefault: false`，显式选择推理档位时设 `followDefaultReasoning: false`。跟随默认值时使用当前默认快照，档位取该模型自己的 `reasoning.efforts`。`session/projections` 回读 `values.modelSelection.next` 和 `values.permissions.currentValue`，会话选择不更新桌面全局默认。`session/archive` 归档指定范围内的会话。
 
 ---
 
@@ -509,8 +490,7 @@ Socket 接收 `POST /api/<method>`，参数放在 `payload.args.request`，结�
 
 - 插件不绕过宿主权限：工作区/会话读写全部走 DSH 既有服务
   （`workspaceRegistry` / `sessionController`），继承归档、目录校验等约束。
-- HTTP 服务只监听回环地址，并在每个请求上再次校验来源地址；
-  除 `/livez` 外必须携带插件 `apiToken`（恒定时间比较），请求体上限 1 MiB。
+- HTTP 服务只监听回环地址，并校验来源地址、已配置的 `apiToken` 和 1 MiB 的请求体上限。
 - 父会话通知只唤醒**已存在且活跃**的父会话；不会为通知复活冷会话。
 - Webhook 仅允许 `http(s)` URL；失败不重试，避免放大故障。
 
