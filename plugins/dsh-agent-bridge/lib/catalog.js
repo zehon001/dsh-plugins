@@ -2,7 +2,7 @@
 // dsh-agent-bridge/lib/catalog.js
 //
 // DSH 本机能力目录（模型 / 思考强度 / 权限预设）——HTTP GET /capabilities 的
-// 数据源。优先使用 DSH 会话控制器的实时模型目录；旧版宿主回退到 settings.yaml。
+// 数据源。优先使用 DSH 的实时模型目录；旧版宿主回退到 settings.yaml。
 //   - ~/.dsh/profiles/<profile>/cordis.patch.yml
 //                                     dsh-permission-presets（权限预设 + 默认值）
 //
@@ -128,12 +128,19 @@ function legacyModels(home) {
 	}
 }
 
+// DSH 0.3 moved the live catalog to the models service. Never replace a failed lookup with stale routes.
+export async function liveModelCatalog(ctx) {
+	const models = ctx.get?.('modelController');
+	if (models) return models.catalog();
+	if (typeof ctx.sessionController.modelCatalog === 'function') return ctx.sessionController.modelCatalog();
+	return null;
+}
+
 /** 模型列表与默认值取自同一份宿主目录。 */
-export async function readCapabilityCatalog(sessionController, profile) {
+export async function readCapabilityCatalog(ctx) {
+	const profile = ctx.get?.('profileContext');
 	const home = profile?.home ?? dshHome();
-	const live = typeof sessionController?.modelCatalog === 'function'
-		? await sessionController.modelCatalog()
-		: null;
+	const live = await liveModelCatalog(ctx);
 	const models = live === null
 		? legacyModels(home)
 		: live.groups.filter(({ id }) => live.routableProviders.includes(id))

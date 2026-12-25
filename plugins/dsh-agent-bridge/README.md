@@ -52,6 +52,8 @@
 
 ## 安装
 
+插件 `0.3.0` 支持 DSH `0.3.0-rc.5`。从 `0.2.2` 在原索引更新后，检查「启用本机会话桥接」和「会话桥接正在监听，可被发现」。模型目录从新版宿主的 `modelController.catalog()` 读取，本机协议仍为 `1`。桥接会话通过独立的原生工具注册表只开放 `read_message_attachment`，其他会话的工具配置保持不变。
+
 插件通过标准 DSH bundle 挂载。桌面版使用「插件 → 发现 → 添加索引源」添加仓库索引，并安装 DSH Agent 桥接插件。首次使用时，可在「插件 → 已安装 → 实验性插件」启用「自定义插件索引」以显示「发现」。安装后选择「立即启用」，再从「已安装 → DSH Agent 桥接插件」打开对应组件的「配置」。 [正式索引](https://raw.githubusercontent.com/zehon001/dsh-plugins/main/marketplace.json)
 
 从该市场安装的旧版本，可在同一个索引的「发现」页点击「更新」。如宿主提示重启，退出并重新打开 DSH。开发时可用 `dsh plugin --profile <profile> add "file:/absolute/path/to/dsh-agent-bridge"` 安装本地源码。将本地安装换成市场安装时，先保留当前插件配置再更换安装来源。

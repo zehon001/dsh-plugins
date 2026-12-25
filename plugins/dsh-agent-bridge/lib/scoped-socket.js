@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { liveModelCatalog } from './catalog.js';
 import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
 	nativeFileServices, releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
 
@@ -46,6 +47,12 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 			}
 		}
 		await checkDirectory(path);
+	}
+
+	async function modelCatalog() {
+		const catalog = await liveModelCatalog(ctx);
+		if (!catalog) deny('bridge/model-unavailable', 'The live DSH model directory is unavailable');
+		return catalog;
 	}
 
 	function permissionCatalog() {
@@ -131,7 +138,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 			deny('bridge/session-scope', 'The scoped workspace and model selection mode are required');
 		}
 		await checkSession(sessionId, signal, workspaceId, permission);
-		const catalog = await ctx.sessionController.modelCatalog();
+		const catalog = await modelCatalog();
 		const group = catalog.groups.find(({ id }) => id === selection?.provider && catalog.routableProviders.includes(id));
 		const model = group?.models.find(({ id }) => id === selection?.model);
 		const reasoningEffort = selection?.reasoning ?? undefined;
@@ -191,7 +198,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 	return async (method, request, signal) => {
 		switch (method) {
 			case 'session/modelCatalog':
-				return ctx.sessionController.modelCatalog();
+				return modelCatalog();
 			case 'permissionPresets/catalog':
 				return permissionCatalog();
 			case 'workspace/create':
@@ -306,6 +313,30 @@ async function clearStaleSocket(socketPath) {
 	if (current?.ino === previous.ino) await unlink(socketPath);
 }
 
+export function bridgePreset(ctx, preset) {
+	// In 0.3 a host can register tools directly on the Agent, below inherited restrictions.
+	// Filter the final registry for this preset only, including tools registered later.
+	const roots = typeof ctx.tools?.setRoot === 'function' ? [{
+		id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native',
+		config: { allow: ['read_message_attachment'] },
+	}] : [];
+	return {
+		id: preset,
+		name: 'Local bridge session',
+		plugins: [
+			...roots,
+			{ id: 'no-tools', name: 'dsh-agent-bridge/restrict-tools' },
+			{
+				id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions',
+				config: {
+					maxBytes: 1048576, maxSourceBytes: 1048576, projectRootMarkers: [],
+					instructionFileCandidates: ['AGENTS.md'], localInstructionFileCandidates: [],
+				},
+			},
+		],
+	};
+}
+
 /** Start the owner-only scoped gateway with only a confined message attachment reader. */
 export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix, handshake }) {
 	if (typeof process.getuid !== 'function' || !isAbsolute(socketPath) || !isAbsolute(workspaceRoot)
@@ -320,20 +351,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 	await mkdir(workspaceRoot, { mode: 0o700, recursive: true });
 	await checkDirectory(workspaceRoot);
 	await clearStaleSocket(socketPath);
-	const unregister = await ctx.agentPresets.register({
-		id: preset,
-		name: 'Local bridge session',
-		plugins: [
-			{ id: 'no-tools', name: 'dsh-agent-bridge/restrict-tools' },
-			{
-				id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions',
-				config: {
-					maxBytes: 1048576, maxSourceBytes: 1048576, projectRootMarkers: [],
-					instructionFileCandidates: ['AGENTS.md'], localInstructionFileCandidates: [],
-				},
-			},
-		],
-	});
+	const unregister = await ctx.agentPresets.register(bridgePreset(ctx, preset));
 	const runRequest = scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix });
 	const dispatch = (method, request, signal) => method === 'bridge/handshake' && handshake
 		? handshake

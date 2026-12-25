@@ -22,7 +22,7 @@ export function mountSessionBridge(ctx, config, scopedOptions) {
 	if (state === 'unsupported') return;
 
 	ctx.inject(['agentDefaultModel', 'agentPresets', 'permissionPresets', 'workspaceController',
-		'fileUploads', 'attachments', 'fs'], (scope) => {
+		'fileUploads', 'attachments', 'fs', 'tools'], (scope) => {
 		let pending = Promise.resolve();
 		let running;
 		let requested;

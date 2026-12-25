@@ -20,11 +20,24 @@ const catalog = {
 };
 
 test('the REST catalog uses native models and the native default', async () => {
-	const result = await readCapabilityCatalog({ modelCatalog: async () => catalog });
+	const result = await readCapabilityCatalog({ sessionController: { modelCatalog: async () => catalog } });
 	assert.deepEqual(result.models.map(({ id, name }) => [id, name]), [['flash', 'Flash'], ['pro', 'Pro']]);
 	assert.deepEqual(result.reasoningLevels, ['high', 'low']);
 	assert.equal(result.defaults.model, 'flash');
 	assert.equal(result.defaults.reasoning, 'high');
+});
+
+test('DSH 0.3 reads the models service for REST and never hides a live catalog error', async () => {
+	const models = { catalog: async () => catalog };
+	const ctx = {
+		get: name => name === 'modelController' ? models : undefined,
+		sessionController: { modelCatalog: () => assert.fail('stale catalog') },
+	};
+	const result = await readCapabilityCatalog(ctx);
+	assert.deepEqual(result.models.map(model => model.id), ['flash', 'pro']);
+	assert.equal(result.defaults.reasoning, 'high');
+	models.catalog = async () => { throw new Error('catalog offline'); };
+	await assert.rejects(readCapabilityCatalog(ctx), /catalog offline/);
 });
 
 test('the scoped socket sets native model, reasoning, and permissions for registered workspaces', {
@@ -100,6 +113,13 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 			call.on('error', reject);
 			call.end(JSON.stringify({ payload: { args: { request: args } } }));
 		});
+		assert.deepEqual((await rpc('session/modelCatalog')).value, catalog);
+		// DSH 0.3 moved discovery out of the session controller. Use only the new API below.
+		delete ctx.sessionController.modelCatalog;
+		assert.equal((await rpc('session/modelCatalog')).error.code, 'bridge/model-unavailable');
+		const models = { catalog: async () => catalog };
+		ctx.get = name => name === 'modelController' ? models : ctx[name];
+		assert.deepEqual((await rpc('session/modelCatalog')).value, catalog);
 		const sessionId = 'session-bridge-preview-a217bac5-f7ee-4c3e-a0aa-94bd110daf14';
 		const session = { sessionId, workspaceId: workspace.id };
 		const selectPro = { ...session, followDefault: false, selection: { provider: 'desktop', model: 'pro' } };
@@ -139,7 +159,8 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_files, true);
 		assert.equal((await rpc('session/attachmentCapabilities', session)).value.native_handle_paths, true);
 		const attachments = ctx.attachments;
-		ctx.get = name => name === 'attachments' ? attachments : undefined;
+		const services = { attachments, modelController: models };
+		ctx.get = name => services[name];
 		Object.defineProperty(ctx, 'attachments', { get() { throw new Error('undeclared attachment provider'); } });
 		const scopedFs = created.get(sessionId).ctx.fs;
 		created.get(sessionId).ctx.get = name => name === 'fs' ? scopedFs : undefined;
