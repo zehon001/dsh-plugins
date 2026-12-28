@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { admitHistory, answerHistory, clearHistory, pendingHistory, releaseHistory } from './history.js';
 import { liveModelCatalog } from './catalog.js';
 import { workspaceDirectory } from './util.js';
 import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
@@ -72,7 +73,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 
 	function permissionCatalog() {
 		const { defaultOptions, defaultPreset } = ctx.permissionPresets.catalog();
-		return { options: defaultOptions, defaultPreset };
+		return { options: defaultOptions, defaultPreset, historyReader: 1 };
 	}
 
 	function checkPermission(permission) {
@@ -187,7 +188,11 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		await selectModel(request, signal);
 		await validateAttachmentPrompt(sessionId, requestId, content, signal);
 		const result = await ctx.sessionController.prompt({ sessionId, requestId, content, mode: 'queue' }, signal);
-		if (result?.accepted === true) admitAttachments(sessionId, requestId);
+		if (result?.accepted === true) {
+			admitAttachments(sessionId, requestId);
+			if (request.history === true && requestId) admitHistory(sessionId, requestId);
+			else releaseHistory(sessionId);
+		}
 		return result;
 	}
 
@@ -249,13 +254,22 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 				if (typeof request.requestId !== 'string') deny('bridge/invalid-attachments', 'Request ID is required');
 				return releaseAttachments(request.sessionId, request.requestId);
 			}
-			case 'session/events':
-				await checkSession(request.address?.sessionId, signal);
-				return ctx.sessionController.events({
-					address: { kind: 'session', sessionId: request.address.sessionId }, maxMessages: 64,
+			case 'session/events': {
+				const sessionId = request.address?.sessionId;
+				await checkSession(sessionId, signal);
+				const page = await ctx.sessionController.events({
+					address: { kind: 'session', sessionId }, maxMessages: 64,
 				}, signal);
+				if (!request.requestId) return page;
+				return { ...page, historyRequests: pendingHistory(sessionId, request.requestId) };
+			}
+			case 'session/historyResult':
+				if (typeof request.workspaceId !== 'string') deny('bridge/session-scope', 'Workspace ID is required');
+				await checkSession(request.sessionId, signal, request.workspaceId, request.permission ?? defaultPermission);
+				return answerHistory(request);
 			case 'session/cancel':
 				await checkSession(request.sessionId, signal);
+				releaseHistory(request.sessionId);
 				return ctx.sessionController.cancel({ sessionId: request.sessionId });
 			case 'session/archive': {
 				const projection = await checkSession(request.sessionId, signal, request.workspaceId);
@@ -263,6 +277,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 					deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
 				}
 				await ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true });
+				releaseHistory(request.sessionId);
 				releaseAttachments(request.sessionId);
 				return { archived: true };
 			}
@@ -333,7 +348,7 @@ export function bridgePreset(ctx, preset) {
 	// Filter the final registry for this preset only, including tools registered later.
 	const roots = typeof ctx.tools?.setRoot === 'function' ? [{
 		id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native',
-		config: { allow: ['read_message_attachment'] },
+		config: { allow: ['read_message_attachment', 'read_conversation_history'] },
 	}] : [];
 	return {
 		id: preset,
@@ -352,7 +367,7 @@ export function bridgePreset(ctx, preset) {
 	};
 }
 
-/** Start the owner-only scoped gateway with only a confined message attachment reader. */
+/** Start the owner-only scoped gateway with confined attachment and history readers. */
 export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset, sessionPrefix, handshake }) {
 	if (typeof process.getuid !== 'function' || !isAbsolute(socketPath) || !isAbsolute(workspaceRoot)
 		|| !/^session-[a-z0-9-]+-$/.test(sessionPrefix)) {
@@ -377,7 +392,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 			server.close(resolve);
 			server.closeAllConnections();
 		});
-		try { await unregister(); } finally { clearAttachmentSessions(sessionPrefix); }
+		try { await unregister(); } finally { clearAttachmentSessions(sessionPrefix); clearHistory(sessionPrefix); }
 	};
 	try {
 		await new Promise((resolve, reject) => {

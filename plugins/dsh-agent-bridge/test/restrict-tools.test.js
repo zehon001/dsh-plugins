@@ -7,7 +7,7 @@ import { test } from 'node:test';
 const binary = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
 const sdk = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/package.json';
 
-test('installed DSH exposes only the attachment reader on bridge sessions, including after late registrations', {
+test('installed DSH exposes only the attachment and history readers on bridge sessions, including after late registrations', {
 	skip: !existsSync(binary),
 }, () => {
 	const socketModule = fileURLToPath(new URL('../lib/scoped-socket.js', import.meta.url));
@@ -37,7 +37,7 @@ test('installed DSH exposes only the attachment reader on bridge sessions, inclu
 		}
 		const source = fs.readFileSync(${JSON.stringify(sourcePath)}, 'utf8')
 			.replace(/^import .*;\\n/gm, '').replace(/export /g, '');
-		const apply = new Function('defineTool', 'readAttachment', source + ';return apply;')(defineTool, async () => ({}));
+		const apply = new Function('defineTool', 'readAttachment', 'readHistory', source + ';return apply;')(defineTool, async () => ({}), async () => ({}));
 		apply(scope.ctx);
 		(async () => {
 			const agent = { id: 'fixture-agent' };
@@ -50,7 +50,7 @@ test('installed DSH exposes only the attachment reader on bridge sessions, inclu
 					output: { schema: { type: 'object', additionalProperties: true }, render: () => [] },
 					execute: async () => ({}) }));
 				assert.equal(root.tools.get('late_agent_tool', agent), undefined);
-				assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['read_message_attachment']);
+				assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['read_message_attachment', 'read_conversation_history']);
 			}
 			assert.ok(root.tools.get('read_message_attachment', agent));
 			assert.equal(root.tools.get('global_secret', agent), undefined);
@@ -61,6 +61,8 @@ test('installed DSH exposes only the attachment reader on bridge sessions, inclu
 			other.ctx = unrelated.ctx;
 			await root.serial(scopeTarget(other, other), 'agent/created', { agent: other });
 			assert.equal(root.tools.get('read_message_attachment', other), undefined);
+			assert.equal(root.tools.get('read_conversation_history', other), undefined);
+			assert.equal(root.tools.get('read_conversation_history'), undefined);
 			await unrelated.dispose();
 			await child.dispose();
 			await scope.dispose();

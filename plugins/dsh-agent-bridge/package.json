@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-bridge",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Connect local applications to DeepSeek Harness workspaces and sessions over a private Unix socket or loopback REST and SSE.",
   "license": "MIT",
   "type": "module",
@@ -23,7 +23,7 @@
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js && node --check lib/attachment-inputs.js && node --check lib/discovery.js && node --check lib/compatibility.js && node --check lib/session-bridge.js && node --check lib/client.js && node --check examples/client.mjs",
+    "check": "node --check lib/index.js && node --check lib/core.js && node --check lib/http.js && node --check lib/catalog.js && node --check lib/tools.js && node --check lib/util.js && node --check lib/scoped-socket.js && node --check lib/restrict-tools.js && node --check lib/history.js && node --check lib/attachment-inputs.js && node --check lib/discovery.js && node --check lib/compatibility.js && node --check lib/session-bridge.js && node --check lib/client.js && node --check examples/client.mjs",
     "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
