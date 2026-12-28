@@ -46,6 +46,16 @@
       },
       "versions": [
         {
+          "version": "0.5.1",
+          "publishTimestamp": 1798447781,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zehon001/dsh-plugins",
+            "commit": "3d8f15812f492edabcf04557fc95c8a2d12b1c55",
+            "path": "plugins/dsh-agent-bridge"
+          }
+        },
+        {
           "version": "0.5.0",
           "publishTimestamp": 1798442465,
           "source": {
