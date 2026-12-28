@@ -26,6 +26,7 @@ import {
 	sleep,
 	summarizeTurn,
 	textOf,
+	workspaceDirectory,
 } from './util.js';
 
 const HOUR_MS = 3_600_000;
@@ -373,28 +374,24 @@ export class OrchestratorCore {
 	// 工作区操作
 	// -----------------------------------------------------------------------
 
-	listWorkspaces() {
-		return this.ctx.workspaceRegistry.list().map((entity) => ({
-			workspaceId: String(entity.id),
-			path: entity.path,
-			title: entity.title,
-			sessionIds: [...entity.sessionIds],
-			createdAt: entity.createdAt,
-			updatedAt: entity.updatedAt,
-		}));
-	}
-
-	getWorkspace(workspaceId) {
-		const entity = this.ctx.workspaceRegistry.get(workspaceId);
-		if (entity === undefined) return undefined;
+	workspaceView(entity) {
 		return {
 			workspaceId: String(entity.id),
-			path: entity.path,
+			path: workspaceDirectory(this.ctx.workspaceRegistry, entity),
 			title: entity.title,
 			sessionIds: [...entity.sessionIds],
 			createdAt: entity.createdAt,
 			updatedAt: entity.updatedAt,
 		};
+	}
+
+	listWorkspaces() {
+		return this.ctx.workspaceRegistry.list().map(entity => this.workspaceView(entity));
+	}
+
+	getWorkspace(workspaceId) {
+		const entity = this.ctx.workspaceRegistry.get(workspaceId);
+		return entity && this.workspaceView(entity);
 	}
 
 	async createWorkspace({ path, title, createDirectory = true }) {
@@ -410,14 +407,7 @@ export class OrchestratorCore {
 			}
 		}
 		const entity = await this.ctx.workspaceRegistry.create(absolute, title ?? absolute.split(/[\\/]/).filter(Boolean).pop() ?? 'workspace');
-		return {
-			workspaceId: String(entity.id),
-			path: entity.path,
-			title: entity.title,
-			sessionIds: [...entity.sessionIds],
-			createdAt: entity.createdAt,
-			updatedAt: entity.updatedAt,
-		};
+		return this.workspaceView(entity);
 	}
 
 	/** 删除工作区登记（保留目录与会话日志）；未知 id 幂等返回 false。 */
@@ -581,6 +571,19 @@ export class OrchestratorCore {
 		return accepted;
 	}
 
+	/** Read persisted sessions without activating an Agent or submitting a prompt. */
+	async inspectSession(sessionId) {
+		const query = this.ctx.get?.('sessionQuery');
+		if (!query?.readSession) return this.ctx.sessionController.inspect(sessionId);
+		try {
+			const { session, events } = await query.readSession(sessionId);
+			return { meta: session, events };
+		} catch (error) {
+			if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined;
+			throw error;
+		}
+	}
+
 	/** 会话运行状态快照。 */
 	async sessionStatus(sessionId) {
 		const agent = this.ctx.agents.get(sessionId);
@@ -603,13 +606,13 @@ export class OrchestratorCore {
 		}
 		// 冷会话：inspect 不激活 Agent
 		try {
-			const inspected = await this.ctx.sessionController.inspect(sessionId);
+			const inspected = await this.inspectSession(sessionId);
 			if (inspected === undefined || inspected === null) {
 				return { ...base, status: 'not-found', running: false, agentAvailable: false };
 			}
 			return {
 				...base,
-				title: sessionTitle({ id: sessionId, header: inspected.meta }),
+				title: sessionTitle({ id: sessionId, header: inspected.meta, events: inspected.events }),
 				cwd: inspected.meta?.cwd,
 				parentSessionId: this.parents.get(sessionId)?.parentSessionId,
 				eventCount: Array.isArray(inspected.events) ? inspected.events.length : undefined,
@@ -638,10 +641,10 @@ export class OrchestratorCore {
 			events = eventsOf(live);
 			title = sessionTitle(live);
 		} else {
-			const inspected = await this.ctx.sessionController.inspect(sessionId);
+			const inspected = await this.inspectSession(sessionId);
 			if (inspected === undefined || inspected === null) return undefined;
 			events = inspected.events;
-			title = sessionTitle({ id: sessionId, header: inspected.meta });
+			title = sessionTitle({ id: sessionId, header: inspected.meta, events: inspected.events });
 		}
 		if (!Array.isArray(events)) return { sessionId, title, messages: [] };
 		const messages = [];
@@ -724,7 +727,7 @@ export class OrchestratorCore {
 				throw Object.assign(new Error(`workspace "${workspaceId}" not found`), { code: 'workspace/not-found' });
 			}
 		}
-		const listed = await this.ctx.sessionController.list({});
+		const listed = await this.ctx.sessionController.list({}, new AbortController().signal);
 		let items = listed.items ?? [];
 		if (workspace !== undefined) {
 			const ids = new Set(workspace.sessionIds.map(String));
@@ -790,19 +793,19 @@ export class OrchestratorCore {
 		} else {
 			let inspected;
 			try {
-				inspected = await this.ctx.sessionController.inspect(id);
+				inspected = await this.inspectSession(id);
 			} catch (error) {
 				const message = String(error?.message ?? error);
 				if (/not[- ]?found|unknown session/i.test(message)) {
 					throw Object.assign(new Error(`session "${id}" not found`), { code: 'session/not-found' });
 				}
-				throw Object.assign(new Error(`sessionController.inspect failed: ${message}`), { code: 'internal' });
+				throw Object.assign(new Error(`session read failed: ${message}`), { code: 'internal' });
 			}
 			if (inspected === undefined || inspected === null) {
 				throw Object.assign(new Error(`session "${id}" not found`), { code: 'session/not-found' });
 			}
 			events = Array.isArray(inspected) ? inspected : inspected.events;
-			title = sessionTitle({ id, header: inspected?.meta });
+			title = sessionTitle({ id, header: inspected?.meta, events });
 		}
 		const view = pageView(events, { limit, turn });
 		const agent = typeof this.ctx.agents?.get === 'function' ? this.ctx.agents.get(id) : undefined;

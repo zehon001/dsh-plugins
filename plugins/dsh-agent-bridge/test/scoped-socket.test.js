@@ -131,8 +131,25 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		await symlink(path, join(grants, createHash('sha256').update(path).digest('hex')));
 		assert.equal((await rpc('workspace/create', { path })).value.workspace.path, path);
 		assert.equal((await rpc('permissionPresets/catalog')).value.defaultPreset, 'workspace-write');
+		// In DSH 0.4 the registry owns an environment, not a path on the entity.
+		delete workspace.path;
+		workspace.defaultEnvironmentId = 'env';
+		const resources = [{ kind: 'dir', path }];
+		ctx.workspaceRegistry.environments = {
+			mainDirectory: id => id === 'env' && resources[0].path,
+			require: id => { assert.equal(id, 'env'); return { resources }; },
+		};
 		assert.equal((await rpc('session/create', session)).ok, true);
 		assert.equal(created.get(sessionId).session.permission, 'read-only');
+		assert.equal((await rpc('session/projections', session)).ok, true);
+		resources.push({ kind: 'dir', path: root });
+		assert.equal((await rpc('session/projections', session)).error.code, 'bridge/workspace-scope');
+		resources.pop();
+		workspace.path = path;
+		resources[0].path = root;
+		assert.equal((await rpc('session/projections', session)).error.code, 'bridge/workspace-scope');
+		resources[0].path = path;
+		delete workspace.path;
 		assert.equal((await rpc('session/selectModel', { ...selectPro, workspaceId: 'other' })).error.code, 'bridge/session-scope');
 		assert.equal((await rpc('session/selectModel', { ...selectPro, followDefault: true })).error.code, 'bridge/default-model-changed');
 		const content = [{ type: 'text', text: 'Fixture prompt' }];

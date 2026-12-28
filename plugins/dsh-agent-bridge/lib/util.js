@@ -7,6 +7,13 @@
 
 import { randomUUID } from 'node:crypto';
 
+// From DSH 0.4 onward, the workspace owns an environment instead of a path.
+export function workspaceDirectory(registry, workspace) {
+	return workspace.defaultEnvironmentId === undefined
+		? workspace.path
+		: registry.environments.mainDirectory(workspace.defaultEnvironmentId);
+}
+
 /** 从消息 content（块数组或字符串）中拼接纯文本。 */
 export function textOf(content) {
 	if (typeof content === 'string') return content;

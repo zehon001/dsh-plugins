@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { liveModelCatalog } from './catalog.js';
+import { workspaceDirectory } from './util.js';
 import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
 	nativeFileServices, releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
 
@@ -49,6 +50,20 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		await checkDirectory(path);
 	}
 
+	async function checkedWorkspace(workspace) {
+		const registry = ctx.workspaceRegistry;
+		const path = workspaceDirectory(registry, workspace);
+		if (workspace.defaultEnvironmentId !== undefined) {
+			// A grant covers one directory. DSH can now attach more directories to a workspace.
+			const { resources } = registry.environments.require(workspace.defaultEnvironmentId);
+			if (resources.length !== 1 || resources[0].kind !== 'dir' || resources[0].path !== path) {
+				deny('bridge/workspace-scope', 'A scoped workspace must have exactly one authorized directory');
+			}
+		}
+		await checkWorkspacePath(path);
+		return path;
+	}
+
 	async function modelCatalog() {
 		const catalog = await liveModelCatalog(ctx);
 		if (!catalog) deny('bridge/model-unavailable', 'The live DSH model directory is unavailable');
@@ -86,10 +101,10 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		if (!workspace || (workspaceId !== undefined && workspace.id !== workspaceId)) {
 			deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
 		}
-		await checkWorkspacePath(workspace.path);
+		const path = await checkedWorkspace(workspace);
 		const projection = await ctx.sessionController.projections({ sessionId }, signal);
 		if (projection?.kind !== 'sequenced'
-			|| projection.values.workingDirectory !== workspace.path
+			|| projection.values.workingDirectory !== path
 			|| projection.values.agentPreset !== preset
 			|| (permission !== undefined && projection.values.permissions?.currentValue !== permission)) {
 			deny('bridge/session-scope', 'Session permission, preset or workspace does not match its scope');
@@ -114,7 +129,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		checkSessionId(sessionId);
 		const workspace = ctx.workspaceRegistry.get(workspaceId);
 		if (!workspace) deny('bridge/workspace-scope', 'Workspace is missing');
-		await checkWorkspacePath(workspace.path);
+		await checkedWorkspace(workspace);
 		checkPermission(permission);
 		if (workspace.sessionIds.includes(sessionId)) {
 			await applyPermission({ sessionId, workspaceId, permission }, signal);
