@@ -1,5 +1,5 @@
 import pkg from '../package.json' with { type: 'json' };
-import { releaseHistory } from './history.js';
+import { discardReaders, endReaders } from './turn-readers.js';
 import { releaseAttachments } from './attachment-inputs.js';
 import { bridgeEnabled } from './compatibility.js';
 import { protocolVersion, startDiscoveredBridge } from './discovery.js';
@@ -54,10 +54,10 @@ export function mountSessionBridge(ctx, config, scopedOptions) {
 		}
 
 		scope.on('session/event', (session, event) => {
-			if (event.type === 'turn/end') releaseHistory(session.id);
+			if (event.type === 'turn/end') endReaders(session.id);
 		});
 		scope.on('session/disposed', (session) => {
-			releaseHistory(session.id);
+			discardReaders(session.id);
 			releaseAttachments(session.id);
 		});
 		scope.on('app-boot/config-reload', reconcile);

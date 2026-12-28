@@ -1,3 +1,4 @@
+import { claimReaders, endReaders, installReaders } from '../lib/turn-readers.js';
 import { readHistory } from '../lib/history.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -80,7 +81,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 				let selection = defaultModel;
 				created.set(sessionId, {
 					id: sessionId,
-					ctx: { tools: { get: name => name === 'read_message_attachment' ? {} : undefined },
+					ctx: { tools: { include: registry => { created.get(sessionId).registry = registry; } },
 						fs: { processPathFromHostPath: path => path } },
 					session: { agentPreset },
 					model: {
@@ -88,6 +89,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 						current: () => selection,
 					},
 				});
+				installReaders(created.get(sessionId), { name: 'read_message_attachment' }, { name: 'read_conversation_history' });
 				workspace.sessionIds.push(sessionId);
 				return { sessionId, agentPreset };
 			},
@@ -98,7 +100,11 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 			} }),
 			modelCatalog: async () => catalog,
 			resolveAgent: async (id) => ({ agent: created.get(id) }),
-			prompt: async () => { prompts++; return { accepted: true }; },
+			prompt: async ({ sessionId, requestId }) => {
+				prompts++;
+				claimReaders({ agent: created.get(sessionId), message: { source: { kind: 'user', rpcId: requestId } } });
+				return { accepted: true };
+			},
 		},
 	};
 	const handler = await startScopedServer(ctx, {
@@ -122,6 +128,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		ctx.get = name => name === 'modelController' ? models : ctx[name];
 		assert.deepEqual((await rpc('session/modelCatalog')).value, catalog);
 		const sessionId = 'session-bridge-preview-a217bac5-f7ee-4c3e-a0aa-94bd110daf14';
+		const readers = () => created.get(sessionId).registry.getAll(created.get(sessionId)).map(t => t.name);
 		const session = { sessionId, workspaceId: workspace.id };
 		const selectPro = { ...session, followDefault: false, selection: { provider: 'desktop', model: 'pro' } };
 		assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
@@ -160,6 +167,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await rpc('session/selectModel', selectPro)).value.selected.model, 'pro');
 		assert.equal((await rpc('session/prompt', prompt)).value.accepted, true);
 		assert.equal(prompts, 1);
+		assert.deepEqual(readers(), []);
 		assert.equal((await rpc('permissionPresets/catalog')).value.historyReader, 1);
 		const exec = { agent: created.get(sessionId), callId: 'a' };
 		await assert.rejects(readHistory({}, exec), { code: 'bridge/history-scope' });
@@ -167,6 +175,7 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await rpc('session/prompt', { ...prompt, history: true, requestId: 'scope-a' })).value.accepted, true);
 		await assert.rejects(readHistory({ sessionId }, exec), { code: 'bridge/history-scope' });
 		await assert.rejects(readHistory({}, { ...exec, agent: { id: 'other' } }), { code: 'bridge/history-scope' });
+		assert.deepEqual(readers(), ['read_conversation_history']);
 		const answer = readHistory({ query: '目标' }, exec);
 		const poll = requestId => rpc('session/events', { address: { sessionId }, requestId });
 		assert.deepEqual((await poll('other')).value.historyRequests, []);
@@ -218,11 +227,13 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal(result.ok, true, JSON.stringify(result));
 		assert.deepEqual(await rpc('session/prepareAttachments', prepare), result);
 		assert.equal(uploads, 1);
+		assert.deepEqual(readers(), []);
 		const withFiles = { ...selectPro, requestId: prepare.requestId, content: [
 			...content, { type: 'file', receiptId: result.value.files[0].receiptId },
 		] };
 		assert.equal((await rpc('session/prompt', { ...withFiles, requestId: 'foreign' })).error.code, 'bridge/attachment-scope');
 		assert.equal((await rpc('session/prompt', withFiles)).value.accepted, true);
+		assert.deepEqual(readers(), ['read_message_attachment']);
 		const read = () => readAttachment({ attachment_id: attachmentId }, {
 			agent: created.get(sessionId), signal: new AbortController().signal,
 		});
@@ -230,6 +241,9 @@ test('the scoped socket sets native model, reasoning, and permissions for regist
 		assert.equal((await readAttachment({ path: result.value.files[0].nativePath }, {
 			agent: created.get(sessionId), signal: new AbortController().signal,
 		})).lines[0].text, 'native hidden nonce');
+		endReaders(sessionId);
+		assert.deepEqual(readers(), []);
+		await assert.rejects(read(), { code: 'bridge/attachment-scope' });
 		assert.equal((await rpc('session/releaseAttachments', { ...session, requestId: prepare.requestId })).value.released, true);
 		await assert.rejects(read(), { code: 'bridge/attachment-scope' });
 		const writable = { ...session, permission: 'workspace-write' };

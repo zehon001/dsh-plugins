@@ -5,6 +5,10 @@ function denied() {
 	return Object.assign(new Error('History is unavailable outside the current authorized turn'), { code: 'bridge/history-scope' });
 }
 
+export function hasHistory(sessionId) {
+	return sessions.has(sessionId);
+}
+
 export function releaseHistory(sessionId) {
 	const current = sessions.get(sessionId);
 	if (!current) return;

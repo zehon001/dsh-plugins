@@ -171,6 +171,15 @@ export async function validateAttachmentPrompt(sessionId, requestId, content, si
 	if (grant.released) deny('bridge/attachment-scope', 'Attachment grant was revoked');
 }
 
+export function hasAttachments(sessionId) {
+	return current(sessionId)?.admitted === true;
+}
+
+export function suspendAttachments(sessionId) {
+	const grant = current(sessionId);
+	if (grant) grant.admitted = false;
+}
+
 export function admitAttachments(sessionId, requestId) {
 	const grant = current(sessionId);
 	if (grant?.requestId === requestId && !grant.released) grant.admitted = true;
@@ -191,7 +200,7 @@ export async function readAttachment(args, exec) {
 		deny('bridge/attachment-scope', 'Only the current message attachment and a bounded line window may be read');
 	}
 	const { text } = await checkedBytes(grant.cwd, file, exec.signal);
-	if (current(sessionId) !== grant || grant.released) deny('bridge/attachment-scope', 'Attachment grant was revoked');
+	if (current(sessionId) !== grant || grant.released || !grant.admitted) deny('bridge/attachment-scope', 'Attachment grant was revoked');
 	const all = text.split(/\r?\n/);
 	const lines = [];
 	let bytes = 0;

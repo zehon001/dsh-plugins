@@ -4,6 +4,7 @@ import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { stageReaders, claimReaders, installReaders, endReaders } from '../lib/turn-readers.js';
 import { admitAttachments, prepareAttachments, readAttachment, releaseAttachments, validateAttachmentPrompt } from '../lib/attachment-inputs.js';
 
 async function fixture(t, content = '第一行\n附件校验：纸鸢七三') {
@@ -133,4 +134,28 @@ test('native provider lookup uses Cordis get instead of undeclared service prope
 	// The normal prepare closure retains its host Context; the receiver must resolve the Agent provider safely.
 	const result = await f.prepare();
 	assert.ok(result.files[0].nativePath.startsWith('/native/attachments/'));
+});
+
+test('a prompt can expose both readers, scoped to the matching agent and request only', async t => {
+	const f = await fixture(t);
+	const { agent, request } = f;
+	const { requestId } = request;
+	const { files } = await f.prepare();
+	const content = files.map(({ receiptId }) => ({ type: 'file', receiptId }));
+	await validateAttachmentPrompt(agent.id, requestId, content, f.signal);
+	let registry;
+	agent.ctx.tools = { include: source => { registry = source; } };
+	installReaders(agent, 'attachment', 'history');
+	stageReaders({ sessionId: agent.id, requestId, content, history: true });
+	assert.deepEqual(registry.getAll(agent), []);
+	const message = { source: { kind: 'user', rpcId: requestId } };
+	claimReaders({ agent: { id: 'different' }, message });
+	assert.deepEqual(registry.getAll(agent), []);
+	claimReaders({ agent, message });
+	assert.deepEqual(registry.getAll(agent), ['attachment', 'history']);
+	assert.deepEqual(registry.getAll({ id: agent.id }), []);
+	assert.equal(releaseAttachments(agent.id, requestId).released, true);
+	assert.deepEqual(registry.getAll(agent), ['history']);
+	endReaders(agent.id);
+	assert.deepEqual(registry.getAll(agent), []);
 });

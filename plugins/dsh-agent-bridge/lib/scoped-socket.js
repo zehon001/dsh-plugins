@@ -3,10 +3,11 @@ import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { chmod, lstat, mkdir, readlink, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import { admitHistory, answerHistory, clearHistory, pendingHistory, releaseHistory } from './history.js';
+import { stageReaders, discardReaders, clearStagedReaders, hasReaderSupport } from './turn-readers.js';
+import { answerHistory, clearHistory, pendingHistory } from './history.js';
 import { liveModelCatalog } from './catalog.js';
 import { workspaceDirectory } from './util.js';
-import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, admitAttachments, clearAttachmentSessions, prepareAttachments,
+import { ATTACHMENT_LIMITS, ATTACHMENT_VERSION, clearAttachmentSessions, prepareAttachments,
 	nativeFileServices, releaseAttachments, validateAttachmentPrompt } from './attachment-inputs.js';
 
 const defaultPermission = 'read-only';
@@ -187,13 +188,14 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		}
 		await selectModel(request, signal);
 		await validateAttachmentPrompt(sessionId, requestId, content, signal);
-		const result = await ctx.sessionController.prompt({ sessionId, requestId, content, mode: 'queue' }, signal);
-		if (result?.accepted === true) {
-			admitAttachments(sessionId, requestId);
-			if (request.history === true && requestId) admitHistory(sessionId, requestId);
-			else releaseHistory(sessionId);
+		const discard = stageReaders(request);
+		let result;
+		try {
+			result = await ctx.sessionController.prompt({ sessionId, requestId, content, mode: 'queue' }, signal);
+			return result;
+		} finally {
+			if (result?.accepted !== true) discard();
 		}
-		return result;
 	}
 
 	async function attachmentReceiver(request, signal) {
@@ -211,7 +213,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 		return { version: ATTACHMENT_VERSION,
 			native_files: typeof ctx.fileUploads?.upload === 'function' && nativePaths,
 			native_handle_paths: nativePaths,
-			scoped_attachment_read: agent.ctx?.tools?.get('read_message_attachment', agent) !== undefined,
+			scoped_attachment_read: hasReaderSupport(agent),
 			limits: ATTACHMENT_LIMITS };
 	}
 
@@ -269,7 +271,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 				return answerHistory(request);
 			case 'session/cancel':
 				await checkSession(request.sessionId, signal);
-				releaseHistory(request.sessionId);
+				discardReaders(request.sessionId);
 				return ctx.sessionController.cancel({ sessionId: request.sessionId });
 			case 'session/archive': {
 				const projection = await checkSession(request.sessionId, signal, request.workspaceId);
@@ -277,7 +279,7 @@ function scopedRequests(ctx, { workspaceRoot, preset, sessionPrefix }) {
 					deny('bridge/session-scope', 'Session is not in the requested scoped workspace');
 				}
 				await ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true });
-				releaseHistory(request.sessionId);
+				discardReaders(request.sessionId);
 				releaseAttachments(request.sessionId);
 				return { archived: true };
 			}
@@ -392,7 +394,7 @@ export async function startScopedServer(ctx, { socketPath, workspaceRoot, preset
 			server.close(resolve);
 			server.closeAllConnections();
 		});
-		try { await unregister(); } finally { clearAttachmentSessions(sessionPrefix); clearHistory(sessionPrefix); }
+		try { await unregister(); } finally { clearAttachmentSessions(sessionPrefix); clearHistory(sessionPrefix); clearStagedReaders(sessionPrefix); }
 	};
 	try {
 		await new Promise((resolve, reject) => {

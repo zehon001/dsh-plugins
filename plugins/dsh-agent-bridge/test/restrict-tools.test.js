@@ -7,14 +7,16 @@ import { test } from 'node:test';
 const binary = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness';
 const sdk = '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/package.json';
 
-test('installed DSH exposes only the attachment and history readers on bridge sessions, including after late registrations', {
+test('installed DSH snapshots only the claimed prompt readers, including after late registrations', {
 	skip: !existsSync(binary),
 }, () => {
+	const turns = fileURLToPath(new URL('../lib/turn-readers.js', import.meta.url));
 	const socketModule = fileURLToPath(new URL('../lib/scoped-socket.js', import.meta.url));
 	const sourcePath = fileURLToPath(new URL('../lib/restrict-tools.js', import.meta.url));
 	const script = `
 		const assert = require('node:assert/strict');
-		const fs = require('node:fs');
+		const { registerHooks } = require('node:module');
+		const { pathToFileURL } = require('node:url');
 		const native = require('node:module').createRequire(${JSON.stringify(sdk)});
 		const { Context, Service } = native('@deepseek-ai/cordis');
 		const { ToolsService, defineTool } = native('@deepseek-ai/dsh-tools');
@@ -35,9 +37,16 @@ test('installed DSH exposes only the attachment and history readers on bridge se
 		for (const { name, config } of preset.plugins) {
 			if (name === '@deepseek-ai/dsh-tool-registry-native') native(name).apply(scope.ctx, config);
 		}
-		const source = fs.readFileSync(${JSON.stringify(sourcePath)}, 'utf8')
-			.replace(/^import .*;\\n/gm, '').replace(/export /g, '');
-		const apply = new Function('defineTool', 'readAttachment', 'readHistory', source + ';return apply;')(defineTool, async () => ({}), async () => ({}));
+		registerHooks({ resolve(specifier, context, next) {
+			if (specifier.startsWith('@deepseek-ai/') && !context.parentURL?.includes('/app.asar/')) {
+				return { url: pathToFileURL(native.resolve(specifier)).href, shortCircuit: true };
+			}
+			return next(specifier, context);
+		}});
+		const { stageReaders, endReaders } = require(${JSON.stringify(turns)});
+		const { ToolStep } = native('@deepseek-ai/dsh-tools/pipeline');
+		const { agentEvents } = native('@deepseek-ai/dsh-agent');
+		const { apply } = require(${JSON.stringify(sourcePath)});
 		apply(scope.ctx);
 		(async () => {
 			const agent = { id: 'fixture-agent' };
@@ -50,9 +59,30 @@ test('installed DSH exposes only the attachment and history readers on bridge se
 					output: { schema: { type: 'object', additionalProperties: true }, render: () => [] },
 					execute: async () => ({}) }));
 				assert.equal(root.tools.get('late_agent_tool', agent), undefined);
-				assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['read_message_attachment', 'read_conversation_history']);
+				assert.deepEqual(root.tools.getAll(agent), []);
 			}
-			assert.ok(root.tools.get('read_message_attachment', agent));
+			const snapshot = () => ToolStep.capture(root.tools, agent).declarations.map(tool => tool.name);
+			const dispatch = agentEvents(root, agent);
+			const claim = rpcId => dispatch.emit('agent/inbox/claimed', { message: { source: { kind: 'user', rpcId } }, turn: 1 });
+			assert.deepEqual(snapshot(), []);
+			const stage = requestId => stageReaders({ sessionId: agent.id, requestId, history: true, content: [] });
+			stage('first');
+			claim('unrelated');
+			assert.deepEqual(snapshot(), []);
+			claim('first');
+			assert.deepEqual(snapshot(), ['read_conversation_history']);
+			assert.ok(root.tools.get('read_conversation_history', agent));
+			assert.equal(root.tools.get('read_message_attachment', agent), undefined);
+			stage('queued');
+			endReaders(agent.id);
+			assert.deepEqual(snapshot(), []);
+			claim('queued');
+			assert.deepEqual(snapshot(), ['read_conversation_history']);
+			claim('plain');
+			assert.deepEqual(snapshot(), []);
+			stage('rejected')();
+			claim('rejected');
+			assert.deepEqual(snapshot(), []);
 			assert.equal(root.tools.get('global_secret', agent), undefined);
 			assert.equal(root.tools.get('read_message_attachment'), undefined);
 			assert.ok(root.tools.get('global_secret'));
